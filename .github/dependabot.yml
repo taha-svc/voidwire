@@ -1,0 +1,30 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      paseo:
+        patterns: ["@getpaseo/*"]
+      noble:
+        patterns: ["@noble/*"]
+      dev-dependencies:
+        dependency-type: development
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  # The relay and Caddy images pinned in deploy/relay/docker-compose.yml.
+  # The e2e suite runs against the same pinned relay image.
+  - package-ecosystem: docker-compose
+    directory: /deploy/relay
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
