@@ -18,7 +18,7 @@ jobs:
       matrix:
         node: [20, 22]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # pnpm 11 needs Node >= 22.13; the standalone build brings its own Node,
       # so the tests still run on the matrix version.
       - uses: pnpm/action-setup@v4
@@ -36,7 +36,7 @@ jobs:
     name: e2e (pinned paseo-relay image)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v4
         with:
           standalone: true
