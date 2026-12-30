@@ -75,11 +75,11 @@
     "ws": "8.23.2"
   },
   "devDependencies": {
-    "@types/node": "20.19.37",
+    "@types/node": "26.6.12",
     "@types/sql.js": "^1.16.1",
     "@types/ws": "8.18.1",
-    "tsx": "4.19.2",
-    "typescript": "5.9.3",
-    "vitest": "4.1.12"
+    "tsx": "4.23.16",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
   }
 }
