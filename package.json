@@ -1,0 +1,85 @@
+{
+  "name": "voidwire",
+  "version": "0.1.0",
+  "description": "End-to-end encrypted TCP tunnels through an untrusted relay: Noise NK, single-use pairing links, no open ports. Works with the public Paseo relay.",
+  "author": "Taha Khan <taha1112@gmail.com>",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/taha-svc/voidwire.git"
+  },
+  "homepage": "https://github.com/taha-svc/voidwire#readme",
+  "bugs": {
+    "url": "https://github.com/taha-svc/voidwire/issues"
+  },
+  "keywords": [
+    "tunnel",
+    "e2ee",
+    "noise",
+    "relay",
+    "nat-traversal",
+    "websocket"
+  ],
+  "packageManager": "pnpm@11.22.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "voidwire": "./dist/cli/voidwire.js",
+    "vw": "./dist/cli/voidwire.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client/index.d.ts",
+      "default": "./dist/client/index.js"
+    },
+    "./client/node": {
+      "types": "./dist/client/node.d.ts",
+      "default": "./dist/client/node.js"
+    },
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "default": "./dist/server/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "Dockerfile"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.tests.json",
+    "test": "vitest run",
+    "voidwire": "tsx src/cli/voidwire.ts",
+    "vw": "tsx src/cli/voidwire.ts",
+    "test:e2e": "RUN_RELAY_E2E=1 vitest run test/e2e.relay.test.ts",
+    "test:e2e:paseo": "RUN_RELAY_E2E=1 RUN_PASEO_RELAY_E2E=1 vitest run test/e2e.relay.test.ts",
+    "prepack": "pnpm build"
+  },
+  "dependencies": {
+    "@getpaseo/protocol": "0.22.4",
+    "@getpaseo/relay": "0.22.4",
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
+    "sql.js": "^1.17.0",
+    "ws": "8.23.2"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.37",
+    "@types/sql.js": "^1.16.1",
+    "@types/ws": "8.18.1",
+    "tsx": "4.19.2",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12"
+  }
+}

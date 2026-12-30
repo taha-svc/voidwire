@@ -1,0 +1,27 @@
+voidwire
+Copyright 2026 Taha Khan
+
+This project is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It builds on Paseo (https://github.com/getpaseo/paseo, Apache-2.0, Copyright
+(c) 2025-present Mohamed Boudra):
+
+- The Noise NK secure channel, protected record framing and rt-* route auth are
+  used unmodified from the published `@getpaseo/relay` package (v0.22.4).
+- The network-tunnel frame codec is used unmodified from the published
+  `@getpaseo/protocol` package (v0.22.4).
+- `src/server/tunnel-session.ts` and `src/client/tunnel-mux.ts` are adapted from
+  Paseo's network-tunnel session (`packages/server/src/server/network-tunnel/internal/tunnel-session.ts`)
+  and desktop browser-proxy mux (`packages/desktop/src/features/browser-proxy/internal/tunnel-mux.ts`),
+  with the server restricted to a fixed, registered target and the transport
+  replaced by our SecureChannel adapter.
+- `deploy/relay/` runs Paseo's open-source relay (https://github.com/getpaseo/paseo-relay,
+  Apache-2.0) from Paseo's published container image; the image is pulled, not
+  redistributed here.
+
+voidwire is an independent project. It is not affiliated with, sponsored or
+endorsed by Paseo or its authors; "Paseo" is used here only to credit that work
+and to describe compatibility with Paseo's relay software and its public relay
+(relay.paseo.sh), which voidwire uses only when explicitly asked to.
+The protocol labels "paseo-relay-e2ee/1" and "paseo-relay-route/1" belong to
+Paseo's relay protocol and are kept as-is for that compatibility.

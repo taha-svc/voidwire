@@ -1,0 +1,6 @@
+# Install-script policy (pnpm >= 11 fails the install on unreviewed scripts).
+# esbuild's postinstall only re-checks its platform binary, which the
+# @esbuild/<platform> optional dependency already provides; nothing here
+# needs to run install scripts.
+allowBuilds:
+  esbuild: false
