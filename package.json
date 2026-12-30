@@ -1,6 +1,6 @@
 {
   "name": "voidwire",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "End-to-end encrypted TCP tunnels through an untrusted relay: Noise NK, single-use pairing links, no open ports. Works with Paseo's open-source relay.",
   "author": "Taha Khan <taha1112@gmail.com>",
   "license": "Apache-2.0",
@@ -26,8 +26,8 @@
     "node": ">=20"
   },
   "bin": {
-    "voidwire": "./dist/cli/voidwire.js",
-    "vw": "./dist/cli/voidwire.js"
+    "voidwire": "dist/cli/voidwire.js",
+    "vw": "dist/cli/voidwire.js"
   },
   "exports": {
     ".": {

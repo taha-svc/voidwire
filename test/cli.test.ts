@@ -45,7 +45,7 @@ describe("voidwire link --ttl", () => {
 describe("one voidwire CLI for both ends", () => {
   it("is installed as voidwire and as the vw alias", () => {
     const pkg = JSON.parse(readFileSync("package.json", "utf8")) as { bin: Record<string, string> };
-    expect(pkg.bin).toEqual({ voidwire: "./dist/cli/voidwire.js", vw: "./dist/cli/voidwire.js" });
+    expect(pkg.bin).toEqual({ voidwire: "dist/cli/voidwire.js", vw: "dist/cli/voidwire.js" });
   });
 
   it("lists server and client commands in --help", () => {

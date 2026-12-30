@@ -7,6 +7,16 @@ things).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-30
+
+### Changed
+
+- Shorter README with a Mermaid diagram; the details moved to `docs/`
+  (how it works, relays, CLI reference, security model, library use).
+- `package.json` bin paths normalized as `npm pkg fix` suggests.
+
+No code changes.
+
 ## [0.1.0] - 2026-12-30
 
 First public release.
@@ -33,5 +43,6 @@ First public release.
 - One server per home, SQLite state with locked read-modify-write updates,
   systemd and launchd service files, and a Docker image.
 
-[Unreleased]: https://github.com/taha-svc/voidwire/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/taha-svc/voidwire/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/taha-svc/voidwire/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/taha-svc/voidwire/releases/tag/v0.1.0

@@ -37,4 +37,5 @@ The relay is untrusted: it forwards ciphertext and sees only IP addresses,
 timing, sizes and route ids. Noise NK authenticates the server to the client
 (the link pins its static key); an Ed25519 challenge-response authenticates the
 client device. The server only ever dials the target registered for a tunnel.
-See "Security notes" in the README for the details and known limits.
+See [docs/security-model.md](docs/security-model.md) for the details and known
+limits.
