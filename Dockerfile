@@ -1,7 +1,7 @@
 # voidwire daemon image.
 # The server only makes outbound connections to the relay; it exposes no ports.
 # State (SQLite, server key) lives in /data -> mount a volume there.
-FROM node:22-alpine AS build
+FROM node:26-alpine AS build
 WORKDIR /app
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -10,7 +10,7 @@ COPY tsconfig.json ./
 COPY src ./src
 RUN pnpm build && pnpm prune --prod
 
-FROM node:22-alpine
+FROM node:26-alpine
 ENV NODE_ENV=production \
     VOIDWIRE_HOME=/data
 WORKDIR /app
