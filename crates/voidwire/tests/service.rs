@@ -335,7 +335,7 @@ fn serves_privacy_flags_follow_the_home_in_the_unit_and_plist_only_when_given() 
 }
 
 #[test]
-fn install_refuses_a_bad_tunnel_or_no_relay_before_writing_anything() {
+fn install_refuses_a_bad_tunnel_or_relay_before_writing_anything() {
     let user = tempfile::tempdir().unwrap();
     let home = user.path().join(".voidwire");
     let relay = "http://127.0.0.1:3340";
@@ -345,7 +345,10 @@ fn install_refuses_a_bad_tunnel_or_no_relay_before_writing_anything() {
             &["--host", "8.8.8.8", "--relay", relay],
             "loopback or private",
         ),
-        (&[], "No relay configured"),
+        (
+            &["--relay", "http://relay.example.com"],
+            "http:// only on loopback or private hosts",
+        ),
     ];
     for (args, why) in refused {
         service(user.path(), &home)

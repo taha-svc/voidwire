@@ -46,9 +46,9 @@ Each installs both `voidwire` and `vw`.
 
 ## Quick start
 
-Both ends need a relay they can reach. [`deploy/iroh-relay/`](deploy/iroh-relay/README.md)
-runs iroh-relay with Docker Compose and a Let's Encrypt certificate. It needs a
-DNS name and ports 80/tcp, 443/tcp and 7842/udp.
+Both ends use `https://relay.voidwire.dev` by default, or you can run your own
+with [`deploy/iroh-relay/`](deploy/iroh-relay/README.md) (Docker Compose +
+Let's Encrypt; needs DNS and ports 80/tcp, 443/tcp and 7842/udp).
 
 ```sh
 cd deploy/iroh-relay && cp .env.example .env   # set RELAY_HOSTNAME and RELAY_CONTACT
@@ -59,8 +59,8 @@ On the machine that hosts the app (the target stays on loopback):
 
 ```sh
 # Expose 127.0.0.1:3000 as tunnel "web" and print a single-use pairing link.
-# The relay is saved in the home, so later starts need no --relay.
-voidwire serve --port 3000 --name web --relay https://relay.example.com --link
+# Pass --relay https://your-relay.example.com to use your own relay instead.
+voidwire serve --port 3000 --name web --link
 # voidwire://v2#eyJ2IjoyLCJzZXJ2ZXIi...
 ```
 

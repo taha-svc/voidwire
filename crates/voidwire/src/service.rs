@@ -2,7 +2,6 @@
 //! that keeps `voidwire serve` running for a home.
 
 use std::fs::{self, DirBuilder};
-use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
@@ -33,7 +32,7 @@ pub struct ServiceArgs {
     #[arg(long, short, requires = "port")]
     bandwidth: Option<String>,
     /// Relay to serve on, saved by --install; repeat for fallbacks
-    /// [default: $VOIDWIRE_RELAY, else the saved relays]
+    /// [default: $VOIDWIRE_RELAY, saved relays, or https://relay.voidwire.dev]
     #[arg(long, value_name = "URL")]
     relay: Vec<String>,
     /// Reach devices only through the relay, so none learns this host's IP
@@ -119,8 +118,7 @@ pub fn service(home: &Path, args: ServiceArgs) -> anyhow::Result<()> {
     // why: a service runs unattended, so there is no prompt; this also
     // creates the home, which ReadWritePaths= needs to exist.
     let env = std::env::var("VOIDWIRE_RELAY").ok();
-    let no_prompt = None::<fn(&str) -> io::Result<String>>;
-    choose_relays(&args.relay, env.as_deref(), &home, no_prompt)?;
+    choose_relays(&args.relay, env.as_deref(), &home)?;
     if let Some((tunnel, cap)) = &registration {
         register(&Store::open(&store_path(&home))?, tunnel, *cap)?;
         println!("registered tunnel {}", target(tunnel));

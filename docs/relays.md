@@ -5,14 +5,16 @@ that both ends can reach. Peers set up each connection through it, and their
 traffic stays on it when they can't go direct. It forwards encrypted QUIC
 packets and never sees tunnel contents or keys.
 
-There is no default relay, and voidwire doesn't use n0's public relays. 0.1's
-relays don't work with voidwire 0.2, since 0.2 speaks iroh's relay protocol.
+By default, voidwire uses `https://relay.voidwire.dev/`. You can override it
+with `--relay` or `$VOIDWIRE_RELAY`, or run your own relay (below). voidwire
+doesn't use n0's public relays, and 0.1's relays don't work with voidwire 0.2
+since 0.2 speaks iroh's relay protocol.
 
 ## Choosing a relay
 
-`serve` takes `--relay`, then `$VOIDWIRE_RELAY`, then the relays saved in the
-home, then asks in a terminal. Otherwise it stops and explains. Whatever it
-picked is saved in `<home>/relays`, so later starts need no `--relay`. The
+`serve` and `service --install` take `--relay`, then `$VOIDWIRE_RELAY`, then
+the relays saved in the home, then `https://relay.voidwire.dev/`. Whatever it
+picked is saved in `<home>/relays`, so later starts keep using it. The
 [CLI reference](cli.md#choosing-the-relay) has the details and the address
 formats.
 

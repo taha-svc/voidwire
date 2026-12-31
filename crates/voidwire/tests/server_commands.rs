@@ -126,8 +126,7 @@ fn register(home: &Path, args: &[&str]) {
 /// Saves `relays` in `home` as serve does.
 fn save_relays(home: &Path, relays: &[&str]) {
     let relays: Vec<String> = relays.iter().map(|r| r.to_string()).collect();
-    let no_prompt = None::<fn(&str) -> std::io::Result<String>>;
-    choose_relays(&relays, None, home, no_prompt).unwrap();
+    choose_relays(&relays, None, home).unwrap();
 }
 
 /// The stdout of a successful `voidwire --home <home> <args>`.
@@ -186,7 +185,7 @@ fn link_mints_a_link_for_the_tunnel_with_the_saved_relays_and_server_id() {
     link(&["--name", "web"])
         .failure()
         .stderr(contains("no relays saved in"))
-        .stderr(contains("voidwire serve --relay URL"));
+        .stderr(contains("voidwire serve first"));
     save_relays(home.path(), &["http://127.0.0.1:3340"]);
     link(&["--name", "api"])
         .failure()
@@ -314,17 +313,13 @@ fn audit_shows_the_newest_entries_first_up_to_the_limit() {
 }
 
 #[test]
-fn serve_needs_a_tunnel_and_a_relay_to_start() {
+fn serve_needs_a_tunnel_and_validates_relay_flags() {
     let home = tempfile::tempdir().unwrap();
     let serve = |args: &[&str]| voidwire(home.path()).arg("serve").args(args).assert();
     serve(&[])
         .failure()
         .stderr(contains("no tunnels registered; pass --port"));
-    // why: assert_cmd gives the child no terminal, so there's no prompt.
-    serve(&["--port", "3000"])
-        .failure()
-        .stderr(contains("No relay configured"));
-    serve(&["--relay", "http://relay.example.com"])
+    serve(&["--port", "3000", "--relay", "http://relay.example.com"])
         .failure()
         .stderr(contains("--relay: relay http://relay.example.com"));
     for flag in ["--ttl=300", "--label=laptop"] {

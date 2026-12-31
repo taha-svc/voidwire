@@ -287,18 +287,16 @@ takes.
 
 ## Choosing the relay
 
-There is no default relay. `serve` takes the first of these that gives one:
+`serve` and `service --install` take the first of these that gives a relay:
 
 1. `--relay` flags, in order.
 2. `$VOIDWIRE_RELAY`, a comma-separated list.
 3. The relays saved in `<home>/relays`, one URL per line.
-4. A prompt, if stdin and stdout are a terminal. It asks up to 3 times, and an
-   empty answer gives up.
+4. The default relay, `https://relay.voidwire.dev/`.
 
-Otherwise `serve` stops and says how to get a relay. A choice from steps 1, 2
-or 4 replaces `<home>/relays`. `link`, and `serve` while another one runs, use
-only the saved relays. Every link lists the relays, and a client uses the ones
-from the link it paired with.
+A choice from steps 1, 2 or 4 replaces `<home>/relays`. `link`, and `serve`
+while another one runs, use only the saved relays. Every link lists the relays,
+and a client uses the ones from the link it paired with.
 
 A relay address is `https://host[:port]`, or `host[:port]` for the same. Plain
 `http://` works only for loopback and private hosts. The address must be just a
