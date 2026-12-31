@@ -292,11 +292,24 @@ takes.
 1. `--relay` flags, in order.
 2. `$VOIDWIRE_RELAY`, a comma-separated list.
 3. The relays saved in `<home>/relays`, one URL per line.
-4. The default relay, `https://relay.voidwire.dev/`.
+4. The default shared relay, `https://relay.voidwire.dev/`, after accepting its
+   risks (either by answering `y` in an interactive terminal on `serve`, or by
+   passing `--accept-default-relay`).
 
-A choice from steps 1, 2 or 4 replaces `<home>/relays`. `link`, and `serve`
-while another one runs, use only the saved relays. Every link lists the relays,
-and a client uses the ones from the link it paired with.
+Before falling back to step 4, voidwire lists the risks:
+
+- **Metadata:** the relay operator sees endpoint IDs (server and
+  client/enrollment keys), both IP addresses, connection times, and packet
+  timing/sizes for relayed traffic. Tunnel contents stay end-to-end encrypted.
+- **Availability:** the default relay is a best-effort shared service with no
+  uptime guarantee and may rate-limit, delay, drop connections, or shut down.
+- **Alpha status:** voidwire 0.2 and the default relay are experimental and have
+  not had an independent security review.
+
+A choice from steps 1, 2 or 4 replaces `<home>/relays`, so later starts don't
+prompt again. `link`, and `serve` while another one runs, use only the saved
+relays. Every link lists the relays, and a client uses the ones from the link
+it paired with.
 
 A relay address is `https://host[:port]`, or `host[:port]` for the same. Plain
 `http://` works only for loopback and private hosts. The address must be just a

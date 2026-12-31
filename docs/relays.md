@@ -13,9 +13,23 @@ since 0.2 speaks iroh's relay protocol.
 ## Choosing a relay
 
 `serve` and `service --install` take `--relay`, then `$VOIDWIRE_RELAY`, then
-the relays saved in the home, then `https://relay.voidwire.dev/`. Whatever it
-picked is saved in `<home>/relays`, so later starts keep using it. The
-[CLI reference](cli.md#choosing-the-relay) has the details and the address
+the relays saved in the home, then `https://relay.voidwire.dev/` after you
+accept the risks of using the shared default relay (interactive prompt on
+`serve`, or `--accept-default-relay` for non-interactive runs and
+`service --install`).
+
+Risks of using the default relay:
+
+- **Metadata:** the relay operator sees endpoint IDs, both IP addresses,
+  connection times, and packet timing/sizes for relayed traffic (never tunnel
+  contents, which stay end-to-end encrypted).
+- **Availability:** it is a best-effort shared service with no uptime guarantee
+  and may rate-limit, delay, drop connections, or shut down at any time.
+- **Alpha status:** voidwire 0.2 and the default relay have not had an
+  independent security review.
+
+Whatever you picked is saved in `<home>/relays`, so later starts keep using it.
+The [CLI reference](cli.md#choosing-the-relay) has the details and the address
 formats.
 
 Several `--relay` flags (or commas in `$VOIDWIRE_RELAY`) give the server, and

@@ -126,7 +126,8 @@ fn register(home: &Path, args: &[&str]) {
 /// Saves `relays` in `home` as serve does.
 fn save_relays(home: &Path, relays: &[&str]) {
     let relays: Vec<String> = relays.iter().map(|r| r.to_string()).collect();
-    choose_relays(&relays, None, home).unwrap();
+    let no_prompt = None::<fn(&str) -> std::io::Result<String>>;
+    choose_relays(&relays, None, home, false, no_prompt).unwrap();
 }
 
 /// The stdout of a successful `voidwire --home <home> <args>`.
@@ -319,6 +320,11 @@ fn serve_needs_a_tunnel_and_validates_relay_flags() {
     serve(&[])
         .failure()
         .stderr(contains("no tunnels registered; pass --port"));
+    // Non-interactive serve without --accept-default-relay lists risks and refuses.
+    serve(&["--port", "3000"])
+        .failure()
+        .stderr(contains("Risks of using the default relay:"))
+        .stderr(contains("--accept-default-relay"));
     serve(&["--port", "3000", "--relay", "http://relay.example.com"])
         .failure()
         .stderr(contains("--relay: relay http://relay.example.com"));

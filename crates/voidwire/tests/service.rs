@@ -339,7 +339,7 @@ fn install_refuses_a_bad_tunnel_or_relay_before_writing_anything() {
     let user = tempfile::tempdir().unwrap();
     let home = user.path().join(".voidwire");
     let relay = "http://127.0.0.1:3340";
-    let refused: [(&[&str], &str); 3] = [
+    let refused: [(&[&str], &str); 4] = [
         (&["--name", "Web", "--relay", relay], "invalid tunnel name"),
         (
             &["--host", "8.8.8.8", "--relay", relay],
@@ -349,6 +349,7 @@ fn install_refuses_a_bad_tunnel_or_relay_before_writing_anything() {
             &["--relay", "http://relay.example.com"],
             "http:// only on loopback or private hosts",
         ),
+        (&[], "--accept-default-relay"),
     ];
     for (args, why) in refused {
         service(user.path(), &home)
