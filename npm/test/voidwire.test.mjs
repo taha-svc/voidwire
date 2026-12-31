@@ -1,6 +1,6 @@
 // Tests for the npm shim and prepare.mjs against a local HTTP server that
 // serves fake release tarballs (a small shell script named voidwire).
-// Run with: node --test npm/
+// Run with: node --test npm/test/voidwire.test.mjs (Node 18 and newer)
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
