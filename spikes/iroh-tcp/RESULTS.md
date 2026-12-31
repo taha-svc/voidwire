@@ -97,8 +97,9 @@ advertises only the relay, no direct path forms, and the tunnel works at
   sized for that share of users.
 - Direct traffic costs the relay almost nothing. The per-connection rate
   limit lets a public relay cap the relayed share.
-- iroh advertises every local address, Docker bridges included, to the peer.
-  Filter them with `Builder::addr_filter`.
+- iroh offers every local address, Docker bridges included, to the peer as a
+  hole-punch candidate. `Builder::addr_filter` only covers what is published to
+  address lookup, so keeping those out needs another approach.
 - iroh's default path idle timeout of 15 s is too slow for us. Use about 5 s
   with a 2 s keepalive on desktop. Mobile may want the defaults for battery.
 - Raise the concurrent stream limit above 100. Browsers open many
