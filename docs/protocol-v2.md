@@ -95,7 +95,9 @@ both of 0.1's mechanisms: Noise NK for the server and the Ed25519 challenge for
 the client.
 
 - **Server key.** One per home, in `$VOIDWIRE_HOME/server.key` (32 bytes,
-  mode 0600). It is created once, under the home lock. Its endpoint id goes in
+  mode 0600). It is created once: written to a temporary file and hard-linked
+  into place, so two processes racing end with one key. (`server.lock` can't
+  guard it, because `serve` holds that lock while `link` needs the key.) Its endpoint id goes in
   every pairing link and plays the role of 0.1's `rt-*` route id.
 - **Client keys.** One per pairing, meaning one per server and tunnel. They
   live in `$VOIDWIRE_CLIENT_HOME`, mode 0600. The relay sees client endpoint
@@ -213,7 +215,8 @@ The server has to recognize a new device by its key alone, in
 is never sent. Both sides turn it into a one-time enrollment key instead:
 
 ```text
-enrollment secret = HKDF-SHA256(ikm = code, salt = server id,
+enrollment secret = HKDF-SHA256(ikm = code,
+                                salt = the server id's 32 raw public-key bytes,
                                 info = "voidwire/enroll-key/2"), 32 bytes
 enrollment key    = the Ed25519 key with that secret
 ```

@@ -31,7 +31,7 @@ Paths below are relative to the repo root. Core code lives in
   and private hosts. A `voidwire://v1#` link fails with a message that says
   0.1 links don't work with v2. Unknown versions, bad base64, a missing field,
   and a code that isn't 32 bytes are all rejected.
-- **Depends on:** T1. **Estimate:** S. **Status:** todo
+- **Depends on:** T1. **Estimate:** S. **Status:** done
 
 ### T3. Derive enrollment keys and sign enroll requests
 
@@ -43,7 +43,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Acceptance:** Fixed test vectors. A different server id gives a different
   key. A signature fails for another tunnel, another server or another
   enrollment key.
-- **Depends on:** T1. **Estimate:** S. **Status:** todo
+- **Depends on:** T1. **Estimate:** S. **Status:** done
 
 ### T4. Build the server store
 
@@ -61,7 +61,7 @@ Paths below are relative to the repo root. Core code lives in
   consumed enrollment stays consumed and a revoked device stays revoked when
   another process writes. `data_version` changes after another connection
   commits. Schema version is recorded for later migrations.
-- **Depends on:** T1. **Estimate:** M. **Status:** todo
+- **Depends on:** T1. **Estimate:** M. **Status:** done
 
 ### T5. Validate targets
 
@@ -72,7 +72,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Requirements:** R4. **Design:** Data streams.
 - **Acceptance:** Every case in 0.1's `test/target-policy.test.ts` passes as
   a Rust test, including other spellings of the same IPv6 address.
-- **Depends on:** T1. **Estimate:** S. **Status:** todo
+- **Depends on:** T1. **Estimate:** S. **Status:** done
 
 ### T6. Lay out the home: server key and lock
 
@@ -83,7 +83,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Acceptance:** Two processes creating the key at once end with one key.
   The file is 0600. A second lock holder gets a clear error; a stale lock from
   a dead process is taken over.
-- **Depends on:** T1. **Estimate:** S. **Status:** todo
+- **Depends on:** T1. **Estimate:** S. **Status:** done
 
 ### T7. Build endpoints with the v2 settings
 
@@ -99,7 +99,7 @@ Paths below are relative to the repo root. Core code lives in
   Against an in-process relay (iroh `test-utils`), two endpoints connect.
   Relay-only advertises no IP address. Primary advertises only the
   default-route IPv4 address plus the public one.
-- **Depends on:** T1. **Estimate:** M. **Status:** todo
+- **Depends on:** T1. **Estimate:** M. **Status:** done
 
 ### T8. Admit peers in `after_handshake`
 
@@ -124,7 +124,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Requirements:** R1, R5. **Design:** Connection setup; Data streams.
 - **Acceptance:** Round-trip tests for every message. An oversized frame, a
   truncated frame and an unknown `type` are protocol errors (close code 3).
-- **Depends on:** T1. **Estimate:** S. **Status:** todo
+- **Depends on:** T1. **Estimate:** S. **Status:** done
 
 ### T10. Run the server's control stream
 
@@ -150,7 +150,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Acceptance:** With tokio's paused clock, a 2 MiB/s bucket passes 2 MiB
   per second within 5%. Two consumers share one budget. A rate change applies
   to the next refill. Rate 0 means no cap.
-- **Depends on:** T1. **Estimate:** S. **Status:** todo
+- **Depends on:** T1. **Estimate:** S. **Status:** done
 
 ### T12. Carry TCP over data streams
 
@@ -282,7 +282,7 @@ Paths below are relative to the repo root. Core code lives in
   spike client (`spikes/iroh-tcp`) connects through. `/metrics` isn't
   reachable from outside. A configured limit holds (the spike's 10 Mbit/s
   check).
-- **Depends on:** T1. **Estimate:** M. **Status:** todo
+- **Depends on:** T1. **Estimate:** M. **Status:** done locally (manual cert, spike client through it, rx limit, metrics private). VPS check pending: SSH to the test VPS is refused since 2026-12-31.
 
 ### T23. Run end-to-end tests in CI
 

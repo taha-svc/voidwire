@@ -6,9 +6,10 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iroh::PublicKey;
+
+use crate::enroll::device_id;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use sha2::{Digest, Sha256};
 
 /// Recorded in `PRAGMA user_version` so later versions can migrate.
 const SCHEMA_VERSION: i64 = 1;
@@ -58,7 +59,7 @@ pub struct Tunnel {
 /// A device pinned to a tunnel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
-    /// Display id, see [`device_id`].
+    /// Display id, see [`crate::enroll::device_id`].
     pub id: String,
     /// The device's pairing key.
     pub key: PublicKey,
@@ -357,14 +358,6 @@ impl Store {
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
-}
-
-/// A device's display id: `hex(SHA-256(key)[0..16])`, as in 0.1.
-pub fn device_id(key: &PublicKey) -> String {
-    Sha256::digest(key.as_bytes())[..16]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 fn append_audit(
