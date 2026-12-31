@@ -53,14 +53,18 @@ pub fn default_client_home() -> PathBuf {
     }
 }
 
+/// Every pairing in `home`; none if it has no pairings file yet.
+pub fn list(home: &Path) -> Result<Vec<Pairing>, PairingsError> {
+    read(&home.join("pairings.json"))
+}
+
 /// The pairing for `tunnel` on `server` in `home`, if there is one.
 pub fn find(
     home: &Path,
     server: &EndpointId,
     tunnel: &str,
 ) -> Result<Option<Pairing>, PairingsError> {
-    let pairings = read(&home.join("pairings.json"))?;
-    Ok(pairings
+    Ok(list(home)?
         .into_iter()
         .find(|p| p.server == *server && p.tunnel == tunnel))
 }
