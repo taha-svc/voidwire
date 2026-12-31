@@ -92,20 +92,31 @@ pub struct PairingConnection {
 }
 
 /// Enrolls with `link` and saves the pairing in `home`, then connects with it.
-/// A pairing `home` already has for the link's server and tunnel takes the
-/// link's relays and is tried first, leaving the link unused; only if the
-/// server refuses it does `link` enroll a new pairing in its place.
+/// A pairing `home` already has for the link's server and tunnel is tried
+/// first on the link's relays, leaving the link unused, and keeps those relays
+/// once it gets `ready`; only if the server refuses it does `link` enroll a
+/// new pairing in its place.
 pub async fn enroll(
     home: &Path,
     link: &Link,
     options: &ClientOptions,
 ) -> Result<PairingConnection, ClientError> {
-    if let Some(mut pairing) = pairings::find(home, &link.server, &link.tunnel)? {
-        if pairing.relays != link.relays {
-            pairing.relays = link.relays.clone();
-            pairings::save(home, &pairing)?;
-        }
+    if let Some(saved) = pairings::find(home, &link.server, &link.tunnel)? {
+        // why: the link's relays are saved only after the server answered
+        // through them, so an old link with a swapped relay can't redirect a
+        // working pairing.
+        let pairing = Pairing {
+            relays: link.relays.clone(),
+            ..saved.clone()
+        };
         match connect(&pairing, options).await {
+            Ok(ready) if saved.relays != link.relays => {
+                if let Err(e) = pairings::save(home, &pairing) {
+                    ready.endpoint.close().await;
+                    return Err(e.into());
+                }
+                return Ok(ready);
+            }
             Err(e) if refused(&e) => {}
             result => return result,
         }

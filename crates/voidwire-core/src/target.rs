@@ -1,14 +1,17 @@
 //! Target address policy, ported from 0.1's `validateTarget`.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 /// Cloud metadata services inside ranges allowed below: Alibaba Cloud
-/// (100.100.100.200, in 100.64.0.0/10) and AWS IMDS over IPv6
-/// (fd00:ec2::254, in fd00::/8). The usual 169.254.169.254 is link-local.
+/// (100.100.100.200, in 100.64.0.0/10), and over IPv6 in fc00::/7 AWS IMDS
+/// (fd00:ec2::254), GCP (fd20:ce::254) and OCI (fd00:c1::a9fe:a9fe). The
+/// usual 169.254.169.254 is link-local.
 // why: comparing parsed addresses makes every spelling of one address equal.
-const METADATA_ADDRESSES: [IpAddr; 2] = [
+const METADATA_ADDRESSES: [IpAddr; 4] = [
     IpAddr::V4(Ipv4Addr::new(100, 100, 100, 200)),
     IpAddr::V6(Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)),
+    IpAddr::V6(Ipv6Addr::new(0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254)),
+    IpAddr::V6(Ipv6Addr::new(0xfd00, 0xc1, 0, 0, 0, 0, 0xa9fe, 0xa9fe)),
 ];
 
 /// Why a tunnel target was refused.
@@ -29,7 +32,8 @@ pub enum TargetError {
     /// Link-local, which includes the usual metadata address 169.254.169.254.
     #[error("link-local addresses are not allowed")]
     LinkLocal,
-    /// A cloud metadata service: 100.100.100.200 or fd00:ec2::254.
+    /// A cloud metadata service: 100.100.100.200, fd00:ec2::254, fd20:ce::254
+    /// or fd00:c1::a9fe:a9fe.
     #[error("cloud metadata addresses are not allowed")]
     Metadata,
 }
@@ -59,6 +63,23 @@ pub fn validate_target(host: &str, port: u16) -> Result<(), TargetError> {
         IpAddr::V6(ip) if ip.is_unicast_link_local() => Err(TargetError::LinkLocal),
         _ => Err(TargetError::NotPrivate),
     }
+}
+
+/// The addresses the server dials for target `host:port`, in order:
+/// `127.0.0.1` then `::1` for `localhost`, the address itself for an IP
+/// address, and none for any other host, which [`validate_target`] refuses.
+// why: never the system resolver, which could send `localhost` off the box
+// on a host without it in /etc/hosts.
+pub fn dial_addrs(host: &str, port: u16) -> Vec<SocketAddr> {
+    let host = host.trim();
+    let ips = if host.eq_ignore_ascii_case("localhost") {
+        vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]
+    } else {
+        host.parse::<IpAddr>().into_iter().collect()
+    };
+    ips.into_iter()
+        .map(|ip| SocketAddr::new(ip, port))
+        .collect()
 }
 
 #[cfg(test)]
@@ -107,6 +128,12 @@ mod tests {
             "fd00:ec2:0:0:0:0:0:254",
             "FD00:EC2::254",
             "fd00:0ec2::0254",
+            // GCP (Compute Engine docs) and OCI (VNIC docs) over IPv6.
+            "fd20:ce::254",
+            "FD20:00CE:0:0:0:0:0:0254",
+            "fd00:c1::a9fe:a9fe",
+            "fd00:c1::169.254.169.254",
+            "fd00:00c1:0:0:0:0:A9FE:A9FE",
         ] {
             assert_eq!(
                 validate_target(host, 80),
@@ -117,12 +144,28 @@ mod tests {
     }
 
     #[test]
+    fn dial_addrs_map_localhost_to_loopback_without_resolving() {
+        let addrs = |host| -> Vec<String> {
+            let addrs = dial_addrs(host, 5432);
+            addrs.iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(addrs("localhost"), ["127.0.0.1:5432", "[::1]:5432"]);
+        assert_eq!(addrs("LocalHost"), ["127.0.0.1:5432", "[::1]:5432"]);
+        assert_eq!(addrs("10.1.2.3"), ["10.1.2.3:5432"]);
+        assert_eq!(addrs("fd00::1"), ["[fd00::1]:5432"]);
+        // why: validate_target refuses host names, so none gets resolved.
+        assert!(addrs("example.com").is_empty());
+    }
+
+    #[test]
     fn still_allows_neighbours_of_metadata_addresses() {
         for host in [
             "100.64.0.1",
             "100.100.100.201",
             "fd00::1",
             "fd00:ec2::253",
+            "fd20:ce::253",
+            "fd00:c1::a9fe:a9fd",
             "10.0.0.5",
             "127.0.0.1",
             "::1",

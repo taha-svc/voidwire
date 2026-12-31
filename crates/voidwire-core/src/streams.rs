@@ -2,20 +2,27 @@
 //! caps" in `docs/protocol-v2.md`.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt, WriteError};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::time::timeout;
 
 use crate::bandwidth::TokenBucket;
 use crate::control::{
     RESET_BY_PEER, RESET_TARGET_UNREACHABLE, RESET_UNKNOWN_STREAM_KIND, STREAM_KIND_TCP,
 };
 use crate::server::TunnelCtx;
+use crate::target::dial_addrs;
 
 /// Bytes copied per read, and so per bucket take.
 // why: small next to a cap, so the debt one take leaves stays short.
 const CHUNK: usize = 16 * 1024;
+
+/// Time a data stream has to send its kind byte, and then the target has to
+/// accept the server's dial. The server resets the stream after either.
+pub const STREAM_START_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Opens a data stream on `conn` for one TCP connection: a bidirectional
 /// stream that starts with [`STREAM_KIND_TCP`].
@@ -26,13 +33,23 @@ pub async fn open_tcp_stream(conn: &Connection) -> Result<(SendStream, RecvStrea
 }
 
 /// Serves one data stream of a tunnel that is `ready`: dials the tunnel's
-/// target and splices the two, through the tunnel's buckets.
+/// target and splices the two, through the tunnel's buckets. Resets it at
+/// once when the tunnel is at its cap of target connections.
 pub async fn serve_stream(ctx: Arc<TunnelCtx>, mut send: SendStream, mut recv: RecvStream) {
+    let Ok(_permit) = ctx.target_connections.try_acquire() else {
+        return reset(&mut send, &mut recv, RESET_TARGET_UNREACHABLE);
+    };
     let mut kind = [0];
-    if recv.read_exact(&mut kind).await.is_err() || kind != [STREAM_KIND_TCP] {
+    let read = timeout(ctx.stream_start_timeout, recv.read_exact(&mut kind)).await;
+    if !matches!(read, Ok(Ok(()))) || kind != [STREAM_KIND_TCP] {
         return reset(&mut send, &mut recv, RESET_UNKNOWN_STREAM_KIND);
     }
-    let tcp = match TcpStream::connect((ctx.target_host.as_str(), ctx.target_port)).await {
+    // why: read per stream, so a target changed in the store applies to the
+    // next stream of a live connection.
+    let (host, port) = ctx.target();
+    let addrs = dial_addrs(&host, port);
+    let dial = timeout(ctx.stream_start_timeout, TcpStream::connect(&addrs[..])).await;
+    let tcp = match dial.unwrap_or_else(|elapsed| Err(elapsed.into())) {
         Ok(tcp) => tcp,
         Err(e) => {
             tracing::warn!("tunnel {}: dialing the target failed: {e}", ctx.name);

@@ -89,10 +89,17 @@ pub fn save(home: &Path, pairing: &Pairing) -> Result<(), PairingsError> {
     pairings.push(pairing.clone());
     // why: written aside and renamed, so a reader never sees half a file.
     let tmp = home.join("pairings.json.tmp");
+    // why: create_new won't follow a symlink planted at the temp path. A stale
+    // temp file from a crash, or such a symlink, is removed first; removing a
+    // symlink leaves its target alone.
+    if let Err(e) = fs::remove_file(&tmp)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        return Err(e.into());
+    }
     let mut file = OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(&tmp)?;
     file.write_all(&serde_json::to_vec(&pairings).map_err(io::Error::from)?)?;

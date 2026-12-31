@@ -68,8 +68,9 @@ enum Commands {
     Connect(ConnectArgs),
     /// Connect once, then print the path (direct or relay) and its round trip
     Probe {
-        /// Pairing link, or the tunnel name of a saved pairing
-        #[arg(value_name = "LINK|TUNNEL")]
+        /// Pairing link, `-` to read the link from stdin, or the tunnel name
+        /// of a saved pairing
+        #[arg(value_name = "LINK|-|TUNNEL")]
         target: String,
     },
     /// List this client's pairings with their device ids

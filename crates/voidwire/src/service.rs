@@ -6,7 +6,7 @@ use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use clap::{Args, ValueEnum};
 use sha2::{Digest, Sha256};
 use voidwire_core::home::default_home;
@@ -104,7 +104,7 @@ pub fn service(home: &Path, args: ServiceArgs) -> anyhow::Result<()> {
         let config = std::env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty());
         let config = config.map_or_else(|| user_home.join(".config"), PathBuf::from);
         let path = config.join(format!("systemd/user/voidwire-{name}.service"));
-        let unit = render_systemd_unit(&home, &exe, relay_ca, &serve_flags);
+        let unit = render_systemd_unit(&home, &exe, relay_ca, &serve_flags)?;
         ("systemd", path, unit)
     };
     let target = |t: &Tunnel| format!("\"{}\" -> {}:{}", t.name, t.target_host, t.target_port);
@@ -165,13 +165,24 @@ fn service_name(home: &Path) -> String {
 }
 
 /// The systemd user unit that runs `<exe> serve --home <home> <serve_flags>`
-/// and restarts it, with `VOIDWIRE_RELAY_CA=<relay_ca>` if given.
+/// and restarts it, with `VOIDWIRE_RELAY_CA=<relay_ca>` if given. An error if
+/// any of the paths has a control character.
 pub fn render_systemd_unit(
     home: &Path,
     exe: &Path,
     relay_ca: Option<&Path>,
     serve_flags: &[&str],
-) -> String {
+) -> anyhow::Result<String> {
+    // why: a newline would end the setting's line, so the path could add
+    // settings of its own to the unit.
+    let paths = [("home", home), ("voidwire binary", exe)].into_iter();
+    for (what, path) in paths.chain(relay_ca.map(|ca| (RELAY_CA_ENV, ca))) {
+        if path.display().to_string().chars().any(char::is_control) {
+            bail!(
+                "the {what} path {path:?} has a control character, which a systemd unit can't hold"
+            );
+        }
+    }
     let name = service_name(home);
     let home = home.display().to_string();
     let exe = exe.display().to_string();
@@ -181,13 +192,13 @@ pub fn render_systemd_unit(
         .map(quote_exec)
         .collect();
     let exec = exec.join(" ");
-    let env = quote_exec(&format!("VOIDWIRE_HOME={home}"));
+    let env = quote_word(&format!("VOIDWIRE_HOME={home}"));
     let ca = relay_ca.map(|ca| format!("{RELAY_CA_ENV}={}", ca.display()));
     let ca = ca.map_or_else(String::new, |ca| {
-        format!("Environment={}\n", quote_exec(&ca))
+        format!("Environment={}\n", quote_word(&ca))
     });
-    let home = quote_exec(&home);
-    format!(
+    let home = quote_word(&home);
+    Ok(format!(
         r#"[Unit]
 Description=voidwire "{name}" (end-to-end encrypted tunnel server)
 Documentation=https://github.com/taha-svc/voidwire
@@ -210,7 +221,7 @@ LimitNOFILE=4096
 [Install]
 WantedBy=default.target
 "#
-    )
+    ))
 }
 
 /// The launchd LaunchAgent that runs `<exe> serve --home <home> <serve_flags>`,
@@ -278,12 +289,21 @@ fn xml_escape(text: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// A word of an `ExecStart=` or `Environment=` line: bare if plain, else
-/// double-quoted with `"` and `\` escaped, as 0.1 quoted it.
+/// A word of an `ExecStart=` line: as [`quote_word`], with `$` written `$$`
+/// so systemd doesn't expand it as a variable.
 fn quote_exec(word: &str) -> String {
+    quote_word(&word.replace('$', "$$"))
+}
+
+/// A word of an `Environment=` or `ReadWritePaths=` line, or of `ExecStart=`
+/// through [`quote_exec`]: `%` written `%%` so systemd doesn't read a
+/// specifier, then bare if plain, else double-quoted with `"` and `\` escaped,
+/// as 0.1 quoted it.
+fn quote_word(word: &str) -> String {
+    let word = word.replace('%', "%%");
     let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
     if !word.is_empty() && word.chars().all(plain) {
-        return word.into();
+        return word;
     }
     format!("\"{}\"", word.replace('\\', "\\\\").replace('"', "\\\""))
 }

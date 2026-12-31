@@ -52,6 +52,13 @@ fn connect_and_probe_refuse_an_unknown_tunnel_or_a_0_1_link() {
             .failure()
             .stderr(contains("0.1 link"))
             .stderr(contains("ask the server for a new link"));
+        // `-` takes a link from stdin, not a tunnel name.
+        voidwire(client.path())
+            .args([command, "-"])
+            .write_stdin("api\n")
+            .assert()
+            .failure()
+            .stderr(contains("the link on stdin: not a voidwire pairing link"));
     }
 }
 
@@ -281,5 +288,48 @@ async fn connect_carries_http_whoami_lists_the_pairing_and_probe_finds_a_direct_
         .stderr(contains(server.to_string()))
         .stderr(contains(other_server.to_string()));
     assert_eq!(stdout(client.path(), &["whoami"]).lines().count(), 2);
+    terminate(&mut s.child).await;
+}
+
+// why: multi_thread, as above.
+#[tokio::test(flavor = "multi_thread")]
+async fn connect_and_probe_read_the_link_from_stdin_given_a_dash() {
+    let app = http_app().await;
+    let mut s = Serving::start(app).await;
+    let client = tempfile::tempdir().unwrap();
+    let client_arg = client.path().to_str().unwrap();
+    let link = s.link("laptop");
+
+    // why: the link was minted moments ago, so probe may need its retries.
+    let out = voidwire(client.path())
+        .args(["probe", "-"])
+        .write_stdin(format!("  {link}  \n"))
+        .assert()
+        .success();
+    let probe = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(probe.starts_with("ready: tunnel web (server "), "{probe}");
+
+    // The used link on stdin finds the pairing probe saved. stdin stays open,
+    // since connect reads one line.
+    let mut connect = tokio::process::Command::new(env!("CARGO_BIN_EXE_voidwire"))
+        .args(["--client-home", client_arg, "connect", "-"])
+        .env_remove("VOIDWIRE_CLIENT_HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdin = connect.stdin.take().unwrap();
+    let line = format!("{link}\n");
+    within("stdin", stdin.write_all(line.as_bytes()))
+        .await
+        .unwrap();
+    let mut lines = BufReader::new(connect.stdout.take().unwrap()).lines();
+    let listening = line_starting(&mut lines, "listening on ").await;
+    assert!(listening.contains(" for tunnel web "), "{listening}");
+    let response = get(listening.split(' ').nth(2).unwrap()).await;
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+    terminate(&mut connect).await;
+    assert_eq!(stdout(client.path(), &["whoami"]).lines().count(), 1);
     terminate(&mut s.child).await;
 }

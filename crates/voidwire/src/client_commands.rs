@@ -20,8 +20,9 @@ use crate::relay_ca::relay_ca_tls_config;
 /// `connect`'s arguments.
 #[derive(Args)]
 pub struct ConnectArgs {
-    /// Pairing link, or the tunnel name of a saved pairing
-    #[arg(value_name = "LINK|TUNNEL")]
+    /// Pairing link, `-` to read the link from stdin, or the tunnel name of a
+    /// saved pairing
+    #[arg(value_name = "LINK|-|TUNNEL")]
     target: String,
     /// Local port to listen on; 0 picks a free one
     #[arg(long, short, default_value_t = 0)]
@@ -124,14 +125,15 @@ pub fn whoami(home: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The pairing `target` names. A link reuses the pairing saved for its server
-/// and tunnel, or enrolls if there is none or the server refuses it; a tunnel
-/// name looks the saved pairing up.
+/// The pairing `target` names. A link, or `-` for one on stdin, reuses the
+/// pairing saved for its server and tunnel, or enrolls if there is none or the
+/// server refuses it; a tunnel name looks the saved pairing up.
 async fn pairing(home: &Path, target: &str, options: &ClientOptions) -> anyhow::Result<Pairing> {
-    if !target.starts_with("voidwire://") {
-        return saved_pairing(home, target);
-    }
-    let link = Link::parse(target)?;
+    let link = match target {
+        "-" => link_from_stdin()?,
+        link if link.starts_with("voidwire://") => Link::parse(link)?,
+        tunnel => return saved_pairing(home, tunnel),
+    };
     // why: a running serve loads links another process minted every 500 ms,
     // so a link minted moments ago can be refused at first.
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -150,6 +152,16 @@ async fn pairing(home: &Path, target: &str, options: &ClientOptions) -> anyhow::
             Err(e) => return Err(e.into()),
         }
     }
+}
+
+/// The link on stdin's first line, trimmed.
+// why: an argument is readable by other local users in /proc/<pid>/cmdline.
+fn link_from_stdin() -> anyhow::Result<Link> {
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .context("reading the link from stdin")?;
+    Link::parse(line.trim()).context("the link on stdin")
 }
 
 /// The saved pairing for `tunnel`; an error if there is none, or if several

@@ -19,6 +19,10 @@ vulnerability, see [SECURITY.md](../SECURITY.md). The full reasoning is in the
   keeps only a public key derived from it.
 - **One answer for every failure.** An unknown key, a wrong tunnel and a used
   or expired link all get the same `auth_failed`.
+- **Limits on one device.** The server keeps at most 4 open connections per
+  device key and closes the oldest past that. A tunnel has at most 256 target
+  connections open at once, shared by all its devices, and the server resets
+  streams past that, so one device can fill its tunnel but not the server.
 
 ## Who learns what
 

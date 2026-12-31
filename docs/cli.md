@@ -68,8 +68,10 @@ The server dials only the host and port registered for a tunnel. `--host` must
 be `localhost` or an IP address that is loopback or private: `127.0.0.0/8`,
 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `::1` or
 `fc00::/7`. Link-local addresses and the cloud metadata addresses
-`169.254.169.254`, `100.100.100.200` and `fd00:ec2::254` are refused. Host
-names other than `localhost` are refused.
+`169.254.169.254`, `100.100.100.200`, `fd00:ec2::254`, `fd20:ce::254` and
+`fd00:c1::a9fe:a9fe` are refused. Host names other than `localhost` are
+refused. The server dials `localhost` as `127.0.0.1`, then `::1`, without
+looking it up.
 
 #### Rates
 
@@ -192,6 +194,9 @@ The unit runs `voidwire serve --home <home>` from the binary's full path,
 followed by whichever of `--relay-only`, `--bind` and `--portmap` you gave.
 Without them the service uses serve's defaults: `--bind primary`, direct paths
 allowed, no port mapping. If `VOIDWIRE_RELAY_CA` is set, the unit sets it too.
+In a systemd unit, `%` and `$` in these paths are escaped, and a home, binary
+or `VOIDWIRE_RELAY_CA` path with a control character, such as a newline, is
+refused.
 
 ### migrate
 
@@ -217,7 +222,7 @@ over either, so the first `serve` needs `--relay`.
 ### connect
 
 ```text
-voidwire connect <LINK|TUNNEL> [--port N] [--host IP] [--relay-only] [--bind all|primary]
+voidwire connect <LINK|-|TUNNEL> [--port N] [--host IP] [--relay-only] [--bind all|primary]
 ```
 
 Opens a local listener for a tunnel, then runs until ctrl-c or SIGTERM. It
@@ -225,14 +230,19 @@ prints the address it listens on. Each local TCP connection becomes its own
 QUIC stream. If the connection to the server drops, the listener stays bound
 and the next local connection reconnects.
 
-The argument is a pairing link or the tunnel name of a saved pairing:
+The argument is a pairing link, `-`, or the tunnel name of a saved pairing:
 
 - **A link.** If the client home already has a pairing for that server and
-  tunnel, `connect` saves the link's relays in it and uses it, leaving the
-  link unused. If there is none, or the server refuses it, `connect` enrolls:
-  it makes a new key for this pairing, has the server pin it, and saves the
-  pairing in `pairings.json`. A link minted moments ago can be refused while
-  the server loads it, so `connect` retries for 2 s.
+  tunnel, `connect` uses it through the link's relays, leaving the link
+  unused, and saves those relays in it once the server answers through them.
+  If there is none, or the server refuses it, `connect` enrolls: it makes a
+  new key for this pairing, has the server pin it, and saves the pairing in
+  `pairings.json`. A link minted moments ago can be refused while the server
+  loads it, so `connect` retries for 2 s.
+- **`-`.** `connect` reads the link from the first line of stdin, as in
+  `voidwire connect - < link.txt`. Other users on the machine can read a
+  command's arguments (in `ps` or `/proc/<pid>/cmdline`) but not its stdin,
+  so use `-` on a shared machine.
 - **A tunnel name.** `connect` uses the saved pairing for that tunnel. If
   several servers have a tunnel of that name, pass the link instead.
 
@@ -251,13 +261,14 @@ until it reconnects.
 ### probe
 
 ```text
-voidwire probe <LINK|TUNNEL>
+voidwire probe <LINK|-|TUNNEL>
 ```
 
 Connects once and prints what the server granted, then the path and its round
 trip. The path is `direct` if one is picked within 3 s, else `relay`. A link
-enrolls first, as with `connect`, so `probe` uses it up. `probe` has no flags of
-its own; it uses `connect`'s defaults.
+enrolls first, as with `connect`, so `probe` uses it up. `-` reads the link
+from stdin, as with `connect`. `probe` has no flags of its own; it uses
+`connect`'s defaults.
 
 ```text
 ready: tunnel web (server 1a2b3c4d5e), bandwidth none, max streams 1024

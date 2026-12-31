@@ -5,7 +5,10 @@
 #
 # The server only makes outbound connections; it exposes no ports. The homes
 # are in /data; mount a volume there to keep the server key and the pairings.
-FROM gcr.io/distroless/static-debian12:nonroot
+#
+# The base is pinned by digest (the multi-platform index), so a moved tag
+# can't change a release image; Dependabot bumps the digest.
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 ARG TARGETARCH
 LABEL org.opencontainers.image.source=https://github.com/taha-svc/voidwire
 ENV VOIDWIRE_HOME=/data/server \

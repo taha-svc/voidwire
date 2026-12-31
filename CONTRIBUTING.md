@@ -163,7 +163,8 @@ CHANGELOG has the version's heading, it:
 - tags the commit `v<version>` and makes the GitHub release, with the
   CHANGELOG section as the notes and these assets:
   - `voidwire-<version>-<target>.tar.gz`: `voidwire`, `vw`, `LICENSE`,
-    `NOTICE` and `README.md` in a `voidwire-<version>-<target>/` directory
+    `NOTICE` and `README.md` in a `voidwire-<version>-<target>/` directory,
+    every entry owned by uid 0 and gid 0
   - `SHA256SUMS` for the four tarballs
   - `voidwire.rb`, the Homebrew formula from `scripts/homebrew-formula.sh`
   - `voidwire-<version>.tgz`, the npm package from `npm/prepare.mjs` and
@@ -178,12 +179,25 @@ CHANGELOG has the version's heading, it:
 
 Each publish step skips what is already published. If a step fails, re-run
 the failed jobs, or run the workflow by hand on `main` (Actions, Release, Run
-workflow): a tag that points at the current commit counts as unfinished.
+workflow): a tag that points at the current commit counts as unfinished. A
+run on any other branch or tag releases nothing.
 
-One-time setup, already done for this repository:
+The jobs that publish or hold publish credentials (`release`, `image`, `npm`
+and `homebrew`) run in the `release` environment. One-time setup, already
+done for this repository:
 
-- npm: `npm trust github voidwire --file release.yml --repo taha-svc/voidwire
-  --allow-publish` (or the package's Trusted Publisher settings on npmjs.com).
+- The environment: Settings, Environments, a `release` environment whose
+  deployment branches and tags are "Selected branches and tags" with the one
+  branch rule `main`. GitHub then refuses those jobs on any other ref, even
+  when a branch's copy of `release.yml` drops its main-only check.
 - Homebrew: an SSH key pair, the public half added to
   `taha-svc/homebrew-voidwire` as a deploy key with write access, the private
-  half stored in this repository as the `HOMEBREW_TAP_DEPLOY_KEY` secret.
+  half stored as the `HOMEBREW_TAP_DEPLOY_KEY` secret of the `release`
+  environment. There is no repository secret of that name: workflows on any
+  branch can read repository secrets.
+- npm: a trusted publisher for `release.yml` in the `release` environment,
+  `npm trust github voidwire --file release.yml --repo taha-svc/voidwire
+  --env release --allow-publish` (or the package's Trusted Publisher settings
+  on npmjs.com, with environment `release`). npm keeps one trusted publisher
+  per package; to replace it, find its id with `npm trust list voidwire` and
+  remove it with `npm trust revoke voidwire --id <id>` first.
