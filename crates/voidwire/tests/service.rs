@@ -353,9 +353,11 @@ fn service_puts_an_absolute_voidwire_relay_ca_in_the_unit_and_refuses_an_unreada
             .env("VOIDWIRE_RELAY_CA", "ca.pem")
             .arg("--systemd"),
     );
+    // why: the child resolves "ca.pem" against its working directory, which
+    // getcwd reports canonicalized (macOS temp dirs sit behind /private).
     let env = format!(
         "\nEnvironment=VOIDWIRE_RELAY_CA={}\n",
-        user.path().join("ca.pem").display()
+        user.path().canonicalize().unwrap().join("ca.pem").display()
     );
     assert!(out.contains(&env), "{out}");
 
