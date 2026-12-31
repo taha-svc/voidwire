@@ -12,8 +12,8 @@ use iroh::tls::CaTlsConfig;
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, TransportAddr};
 
 use crate::control::{
-    CLOSE_AUTH_FAILED, CLOSE_DONE, ControlError, ControlMessage, PROTOCOL_VERSION, read_frame,
-    write_frame,
+    CLOSE_AUTH_FAILED, CLOSE_DONE, CLOSE_REVOKED, ControlError, ControlMessage, PROTOCOL_VERSION,
+    read_frame, write_frame,
 };
 use crate::endpoint::{self, ALPN, BindMode, EndpointOptions, PrimaryBindError};
 use crate::enroll::{enrollment_key, sign_enroll};
@@ -92,15 +92,23 @@ pub struct PairingConnection {
 }
 
 /// Enrolls with `link` and saves the pairing in `home`, then connects with it.
-/// A pairing `home` already has for the link's server and tunnel is used
-/// instead, leaving the link unused.
+/// A pairing `home` already has for the link's server and tunnel takes the
+/// link's relays and is tried first, leaving the link unused; only if the
+/// server refuses it does `link` enroll a new pairing in its place.
 pub async fn enroll(
     home: &Path,
     link: &Link,
     options: &ClientOptions,
 ) -> Result<PairingConnection, ClientError> {
-    if let Some(pairing) = pairings::find(home, &link.server, &link.tunnel)? {
-        return connect(&pairing, options).await;
+    if let Some(mut pairing) = pairings::find(home, &link.server, &link.tunnel)? {
+        if pairing.relays != link.relays {
+            pairing.relays = link.relays.clone();
+            pairings::save(home, &pairing)?;
+        }
+        match connect(&pairing, options).await {
+            Err(e) if refused(&e) => {}
+            result => return result,
+        }
     }
     let enrollment = enrollment_key(&link.code, &link.server);
     let secret_key = SecretKey::generate();
@@ -222,6 +230,19 @@ async fn open_control(
         // why: the admission hook closes a refused key's connection with code
         // 1, which may land only after `connect` returned.
         Err(e) => Err(conn.close_reason().map_or(e, closed)),
+    }
+}
+
+/// Whether the server refused the pairing: [`ClientError::AuthFailed`] (an
+/// `error` reply or a close with code 1), or a close with code 2 for a device
+/// revoked as it connected.
+fn refused(error: &ClientError) -> bool {
+    match error {
+        ClientError::AuthFailed => true,
+        ClientError::Connection(ConnectionError::ApplicationClosed(close)) => {
+            close.error_code == CLOSE_REVOKED
+        }
+        _ => false,
     }
 }
 

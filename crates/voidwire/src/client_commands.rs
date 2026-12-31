@@ -124,8 +124,9 @@ pub fn whoami(home: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The pairing `target` names. A link enrolls, or reuses the pairing saved
-/// for its server and tunnel; a tunnel name looks the saved pairing up.
+/// The pairing `target` names. A link reuses the pairing saved for its server
+/// and tunnel, or enrolls if there is none or the server refuses it; a tunnel
+/// name looks the saved pairing up.
 async fn pairing(home: &Path, target: &str, options: &ClientOptions) -> anyhow::Result<Pairing> {
     if !target.starts_with("voidwire://") {
         return saved_pairing(home, target);
