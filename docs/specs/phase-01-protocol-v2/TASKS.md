@@ -318,7 +318,7 @@ Paths below are relative to the repo root. Core code lives in
   voidwire` and `brew install` both give a working `voidwire --version`, which
   reports 0.2.0. (The TypeScript sources, `@getpaseo/*` dependencies and Node
   CI were removed ahead of the release, and NOTICE updated.)
-- **Depends on:** T23, T24, T27, T28, T29, T30. **Estimate:** L. **Status:** todo
+- **Depends on:** T23, T24, T27, T28, T29, T30. **Estimate:** L. **Status:** in-progress. Ship: GitHub release binaries, Homebrew tap, Docker image on GHCR, npm installer, deprecate 0.1. Merge into main at release (one squashed commit, as for 0.1).
 
 ### T26. File the iroh upstream issue
 
@@ -328,10 +328,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Requirements:** R3, R8. **Design:** Open questions 1 and 2.
 - **Acceptance:** The issue is filed, with the lab steps to reproduce, and
   linked from the design doc.
-- **Depends on:** none. **Estimate:** S. **Status:** in-progress (draft awaits approval before posting)
-
-## Follow-ups found in review
-
+- **Depends on:** none. **Estimate:** S. **Status:** done, not posted. The findings already have upstream threads (n0-computer/iroh#3535 for holding NAT traversal, #4399 and PR #4397 for a candidate filter); the 32-candidate cap has none. Drafts for all three were written; the user chose not to post them for now.
 ### T27. Re-pair from a new link and pick up its relays
 
 - **Description:** `connect <link>` reuses a saved pairing for the same server
