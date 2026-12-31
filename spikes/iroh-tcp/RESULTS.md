@@ -97,6 +97,8 @@ advertises only the relay, no direct path forms, and the tunnel works at
   sized for that share of users.
 - Direct traffic costs the relay almost nothing. The per-connection rate
   limit lets a public relay cap the relayed share.
+- iroh advertises every local address, Docker bridges included, to the peer.
+  Filter them with `Builder::addr_filter`.
 - iroh's default path idle timeout of 15 s is too slow for us. Use about 5 s
   with a 2 s keepalive on desktop. Mobile may want the defaults for battery.
 - Raise the concurrent stream limit above 100. Browsers open many
@@ -113,10 +115,43 @@ punching. The first probe from the peer arrives before the outbound mapping
 exists, conntrack records it, and MASQUERADE then gives the outbound flow a
 different port. Real routers drop those packets, so the lab does too.
 
+## Field test (31 Dec 2026)
+
+Relay on an OVH VPS in the US (Ubuntu 26.04, public IPv4). Server on the home
+PC, which sits behind two NAT routers (10.77.77.1, then 192.168.0.1). Both keep
+the source port. Port mapping (UPnP, PCP, NAT-PMP) was off, so only hole
+punching could open a direct path. Path timeouts: idle 5 s, keepalive 2 s.
+The home to VPS round trip is about 80 ms. Scripts are in `field/`.
+
+| Client | Direct | Time to direct | Throughput | Path |
+|---|---|---|---|---|
+| VPS host, public IP | 5/5 | 331 to 352 ms | 86 / 84 Mbit/s | direct to the home NAT |
+| VPS, behind a port-preserving NAT namespace | 5/5 | 334 to 355 ms | 90 / 89 Mbit/s | direct to the home NAT |
+| VPS, behind a symmetric NAT namespace | 0/5 | | 74 / 71 Mbit/s | relay |
+| Mac mini on the home LAN | yes | 353 ms | 854 / 933 Mbit/s | direct over the LAN address |
+| Mac mini, relay forced | no | | 51 / 47 Mbit/s | home to US relay and back, 166 ms |
+
+Throughput is down / up for 16 to 256 MiB. Over the internet the home upload
+(about 110 Mbit/s) is the limit, so direct and relayed look alike when the
+client sits next to the relay. The Mac mini rows show the real gap: relaying
+two peers on the same LAN through a distant relay costs 17x the throughput
+and 166 ms of latency.
+
+Failover over the internet (UDP cut at the client's NAT for 10 s mid-download):
+the relay took over 5.2 s after the cut, data stalled for about 6 s, and the
+download finished. Direct came back 45 s after UDP returned.
+
+The relay used 16 MB of memory and about 1% of one CPU.
+
+The NAT namespace on the VPS needed two fixes to behave like a router
+elsewhere: an SNAT rule so the relay on the same host sees the NAT's address,
+and an `/etc/netns/lan/hosts` file, because the host's `/etc/hosts` maps its
+own name to 127.0.1.1.
+
 ## Not covered
 
-- The real-world direct rate. Needs a relay on a public IP and two real
-  networks (home Wi-Fi and a phone hotspot).
+- A second real network (a phone hotspot or another home). The far side of
+  the field test was a NAT namespace on the VPS.
 - IPv6. With IPv6 on both ends, no NAT is involved.
 - NATs with endpoint-independent filtering (full cone), where cone to
   symmetric might work.

@@ -172,6 +172,10 @@ async fn endpoint(relay: RelayUrl, quic_port: u16, key: Option<SecretKey>, alpn:
     if alpn {
         b = b.alpns(vec![ALPN.to_vec()]);
     }
+    // SPIKE_NO_PORTMAP: no UPnP/PCP/NAT-PMP, so only hole punching can open a direct path.
+    if std::env::var("SPIKE_NO_PORTMAP").is_ok() {
+        b = b.portmapper_config(iroh::endpoint::PortmapperConfig::Disabled);
+    }
     // SPIKE_RELAY_ONLY: never open a direct path, so the peer never learns our IP.
     if std::env::var("SPIKE_RELAY_ONLY").is_ok() {
         info!("relay only: IP transports off");
