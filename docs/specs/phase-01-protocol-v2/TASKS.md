@@ -113,7 +113,7 @@ Paths below are relative to the repo root. Core code lives in
   rejected. A revoke or new link made by another process is seen within 2 s.
   A rejected stranger's `remote_info` lists no IP address for the server. The
   packet-level leak check runs in T23's NAT lab.
-- **Depends on:** T4, T7. **Estimate:** M. **Status:** todo
+- **Depends on:** T4, T7. **Estimate:** M. **Status:** done
 
 ### T9. Encode the control protocol
 
@@ -223,7 +223,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Acceptance:** One test per step of the order. No terminal and no relay
   gives the 0.1 error text, updated for v2. `http://` relays only for
   loopback or private hosts.
-- **Depends on:** T2, T6. **Estimate:** S. **Status:** todo
+- **Depends on:** T2, T6. **Estimate:** S. **Status:** done
 
 ### T18. Add the server commands
 
