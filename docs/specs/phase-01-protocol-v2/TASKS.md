@@ -140,7 +140,7 @@ Paths below are relative to the repo root. Core code lives in
   bad signature; a pinned key naming another tunnel. No hello within 10 s
   closes the connection. A 65th connection without a hello closes the
   oldest. A data stream opened before `ready` is reset.
-- **Depends on:** T3, T8, T9. **Estimate:** L. **Status:** todo
+- **Depends on:** T3, T8, T9. **Estimate:** L. **Status:** done
 
 ### T11. Build the bandwidth bucket
 
