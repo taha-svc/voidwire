@@ -1,29 +1,90 @@
 # Relays
 
-You choose the relay; voidwire never picks one. `serve` takes `--relay`, then
-`$VOIDWIRE_RELAY`, then the relay saved in the home, then asks in a terminal;
-otherwise it stops and explains. `deploy/relay/` runs Paseo's open-source relay
-behind Caddy with TLS. Paseo's public relay is only an explicit `--relay paseo`
-for short tests (see below).
+voidwire 2 needs an [iroh-relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay)
+that both ends can reach. Peers set up each connection through it, and their
+traffic stays on it when they can't go direct. It forwards encrypted QUIC
+packets and never sees tunnel contents or keys.
 
-## Running your own relay
+There is no default relay, and voidwire doesn't use n0's public relays. 0.1's
+relays don't work with voidwire 2, since v2 speaks iroh's relay protocol.
 
-[`deploy/relay/`](../deploy/relay/README.md) has the Docker Compose setup, the TLS
-modes and how to upgrade the pinned relay image.
+## Choosing a relay
 
-## Trying it on Paseo's public relay
+`serve` takes `--relay`, then `$VOIDWIRE_RELAY`, then the relays saved in the
+home, then asks in a terminal. Otherwise it stops and explains. Whatever it
+picked is saved in `<home>/relays`, so later starts need no `--relay`. The
+[CLI reference](cli.md#choosing-the-relay) has the details and the address
+formats.
 
-For a quick test without running a relay, `--relay paseo` uses
-`relay.paseo.sh`. That relay is Paseo's free service, run for Paseo clients:
-its [terms](https://paseo.sh/terms) call it "an optional service that connects
-Paseo clients to your daemon", subject to "reasonable and fair use". voidwire is
-not affiliated with Paseo, so it keeps this to short, attended tests:
+Several `--relay` flags (or commas in `$VOIDWIRE_RELAY`) give the server, and
+so its links, a fallback list. Each client keeps the relays from the link it
+paired with. A device paired before a relay change keeps the old list, and
+`connect` reuses that pairing even when given a new link.
 
-- `serve` uses it only from a terminal, and prints a notice every time. It is
-  refused under systemd, launchd, Docker in the background or `nohup`, even if
-  an earlier session saved it.
-- `voidwire service` never installs a server on it.
-- `connect` uses one relay channel on it, whatever `--channels` says.
-- voidwire's own tests never use it unless asked (`pnpm test:e2e:paseo`).
+voidwire expects each relay's QUIC address discovery on UDP port 7842, the
+iroh-relay default. The link format can name another port, but the CLI has no
+flag for it.
 
-The relay address formats are listed under Options in the [CLI reference](cli.md#options).
+## Running your own
+
+[`deploy/iroh-relay/`](../deploy/iroh-relay/README.md) runs iroh-relay 1.7,
+the version of the iroh crate voidwire uses, with Docker Compose. The image is
+pinned by digest. The relay gets and renews its own Let's Encrypt certificate.
+
+```sh
+cd deploy/iroh-relay && cp .env.example .env   # set RELAY_HOSTNAME and RELAY_CONTACT
+docker compose up -d
+curl https://relay.example.com/healthz          # {"status":"ok",...}
+```
+
+| Port | Use |
+| --- | --- |
+| 443/tcp | The relay over HTTPS, and the Let's Encrypt challenge |
+| 7842/udp | QUIC address discovery, which tells clients their public address and helps hole punching |
+| 80/tcp | `/generate_204`, which iroh clients fetch to detect captive portals |
+
+Point a DNS A record for `RELAY_HOSTNAME` at the host before the first start,
+and use the same name in the relay URL. The metrics listener stays on the
+container's loopback, so `/metrics` isn't public. That README also covers
+your own certificate files, checking the relay works, and upgrades.
+
+## Limits
+
+`[limits.client.rx]` in `config.toml` caps how fast the relay reads from each
+connection to it. The default is 1250000 bytes/s, or 10 Mbit/s. Each endpoint
+keeps one connection to the relay, so the cap covers a voidwire server's whole
+relayed upload, for all its clients together. Direct connections don't cross
+the relay and aren't limited. Remove the section for no limit.
+
+## What a relay costs
+
+- A direct connection costs the relay almost nothing. In the spike, 128 MiB
+  over a direct path cost the relay 6 KiB; the same transfer relayed cost
+  272 MiB.
+- A relayed connection costs a little over twice its payload, since bytes go
+  in and out.
+- An idle relayed connection costs about 2.6 KB/s with a 1 s keepalive.
+- During the field test the relay used 16 MB of memory and about 1% of one
+  CPU.
+
+So capacity goes to the users behind symmetric NATs or blocked UDP, who can't
+go direct.
+
+## Private relays
+
+**Access control.** `access = "everyone"` in `config.toml` lets any endpoint
+use the relay. iroh-relay can instead take an allowlist or denylist of endpoint
+ids, a shared bearer token, or an HTTP callback; see its
+[access control docs](https://github.com/n0-computer/iroh/tree/main/iroh-relay#access-control).
+voidwire 2.0 doesn't send a bearer token. An allowlist has to name every
+endpoint that uses the relay, and each new pairing brings two client ids the
+list doesn't have yet: the link's enrollment key and the new pairing key.
+
+**A private CA.** For a relay whose certificate comes from your own CA, set
+`VOIDWIRE_RELAY_CA` to a PEM file with the CA certificate. voidwire adds it to
+the roots it trusts for the relay. Set it on the server and on every client.
+
+**Plain HTTP.** voidwire accepts `http://` relays on loopback and private
+addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`,
+`fc00::/7`) and `localhost`. Tunnel traffic stays end-to-end encrypted, but
+anyone on that network can see the endpoint ids and timing.

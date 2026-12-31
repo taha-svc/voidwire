@@ -1,107 +1,241 @@
 # How voidwire works
 
-- **Relay protocol v2**: control socket (`role=server&v=2`) receives
-  `sync` / `connected` / `disconnected`; each client gets its own data socket.
-  Socket liveness follows Paseo's daemon: the control socket reconnects after
-  8 s without a relay message, after 30 s without a pong, or after any non-101
-  upgrade reply; a data socket that doesn't open in 15 s is dropped so the next
-  `sync` retries it; a peer that doesn't finish the Noise handshake in 15 s is
-  cut off, and at most 64 unauthenticated connections are kept (oldest dropped).
-- **Self-proving `rt-*` routes**: the server proves ownership of the route with
-  `Authorization: Bearer preimage.v1.<32-byte secret>`; the relay stores
-  nothing. `voidwire rotate-route` mints a new secret/route and a running server
-  picks it up and reconnects.
-- **Protected channel**: `Noise_NK_25519_ChaChaPoly_SHA256` (revision 34),
-  prologue `paseo-relay-e2ee/1`, fresh ephemeral per connection, per-direction
-  ChaCha20-Poly1305 states with strictly increasing 64-bit counters, chunked
-  records up to 65,513 bytes, fail-closed on bad tag/replay/reorder, legacy
-  mode refused (`minimumMode: "protected"`). Implemented by
-  `@getpaseo/relay/e2ee`. The server's persistent X25519 static key lives in
-  `$VOIDWIRE_HOME/daemon-keypair.json` (0600) in Paseo's
-  `{v: 2, publicKeyB64, secretKeyB64}` format. It is created once, even when
-  `serve` and `link` race on a fresh home, and older `{publicKey, secretKey}`
-  files still load. The printed fingerprint is the SHA-256 of the raw key.
-- **Single-use enrollment codes**: `voidwire link` mints a 32-byte
-  single-use code with a TTL (default 600 s). Only its SHA-256 (domain
-  separated) is stored. The pairing link carries the code in the URL fragment,
-  which browsers never send to servers. First successful connection consumes
-  the code and pins the client's Ed25519 device key. Later connections (and
-  reused links for that device) use a per-connection nonce challenge-response;
-  no static bearer grant is ever stored.
-- **Device revocation**: removing a device closes its live channels within ~2 s
-  and refuses new handshakes.
-- **Fixed targets**: the server ignores the host/port in client `Open` frames
-  and always dials the registered target, which must be loopback or private
-  (127/8, 10/8, 172.16/12, 192.168/16, 100.64/10, `::1`, `fc00::/7`).
-  Link-local and cloud metadata addresses (169.254.169.254, 100.100.100.200,
-  `fd00:ec2::254`) are rejected at registration.
-- **Paseo's TCP mux**: binary frames over the encrypted channel with 512 KiB
-  per-stream and 4 MiB per-connection windows, 64 KiB max data frames, 256
-  concurrent streams, half-close, ping/pong and 45 s idle timeout.
-- **Send-buffer backpressure (`bufferedAmount`)**: both ends watch the
-  WebSocket send buffer (works for browser `WebSocket` and the `ws` package).
-  Above a high-water mark (default 4 MiB) producers stop reading from the local
-  TCP socket; traffic resumes once the buffer drains below the low-water mark
-  (default 1 MiB). Client-side `sendBinary` also awaits drain before encrypting
-  the next frame.
-- **Multiple data channels per tunnel**: `--channels N` (1-8) opens N separate
-  relay connections for the same tunnel, each with its own Noise NK and Ed25519
-  handshake. The first local connection opens one channel and warms the rest in
-  the background; streams are placed on the least-loaded channel.
-- **Per-tunnel bandwidth caps**: `--bandwidth 2m` (or `512k`, `8mbit`, bytes/s)
-  shapes both directions with byte token buckets. The budget belongs to the
-  tunnel: every relay channel and every device of it draws from the same one.
-  Target -> client frames are paced before encryption; client -> target frames
-  are paced before being written and credited, so the existing
-  stream/connection windows carry the backpressure to the client.
-- **SQLite persistence**: relay/route, tunnels, pinned devices, single-use
-  enrollment codes and an audit log live in `$VOIDWIRE_HOME/voidwire.sqlite`
-  (sql.js WASM SQLite, no native build). Writes are transactional, atomic
-  (temp file + rename) and read-modify-write under a lock file, so the CLI and a
-  running server can both write without undoing each other (a consumed code
-  stays consumed, a revoked device stays revoked). An existing `config.json` is
-  migrated once and renamed to `config.json.migrated`.
-- **One server per home**: a home is one `rt-*` route and the relay allows one
-  server per route, so `serve` holds `$VOIDWIRE_HOME/server.lock` and serves
-  every registered tunnel. Running `serve --port N --name T` while a server is
-  up registers T with it and exits.
-- **OS service packaging**: `voidwire service` renders (or with `--install`
-  writes) one hardened systemd user unit or launchd LaunchAgent per home that
-  runs `voidwire serve` for all of its tunnels with `Restart=always` /
-  `KeepAlive`, and prints the activation commands. A `Dockerfile` is included
-  for container deployments.
+This page is the user-level summary of the [protocol v2 design](protocol-v2.md).
+The design has the exact message formats, the reasons behind each choice and
+the spike measurements.
 
-## Pairing link
+## Endpoints and keys
 
-`voidwire://v1#<base64url(JSON)>`:
+voidwire 2 runs on [iroh](https://iroh.computer). Every iroh endpoint has an
+Ed25519 key, and its public key is its id. QUIC connections use TLS 1.3 with
+raw public keys, so the handshake fails unless each side holds the secret key
+for the id it claims. That is how both ends authenticate; there is no
+password or bearer token on the wire.
+
+- **Server.** `voidwire serve` runs one endpoint per home, with the key in
+  `server.key`. Its id, 64 hex characters, is the server id in every pairing
+  link. It accepts connections with ALPN `voidwire/2`.
+- **Client.** The client makes a new key for each pairing, meaning each server
+  and tunnel. A relay sees client ids, so one key shared across servers would
+  let a relay link a device across them.
+- **Device id.** The first 16 bytes of SHA-256 of a pairing's public key, in
+  hex. `devices`, `revoke` and `whoami` use it.
+
+## Pairing links
+
+```text
+voidwire://v2#<base64url(JSON)>
+```
 
 ```json
 {
-  "v": 1,
-  "relay": { "endpoint": "relay.example.com:443", "useTls": true },
-  "serverId": "rt-<52 lowercase base32>",
-  "serverPublicKeyB64": "<32-byte X25519 static public key, base64>",
+  "v": 2,
+  "server": "<server id, 64 lowercase hex characters>",
+  "relays": ["https://relay.example.com"],
   "tunnel": "web",
-  "code": "<single-use enrollment code>",
-  "label": "optional"
+  "code": "<32-byte single-use code, base64url>",
+  "label": "laptop"
 }
 ```
 
-Treat the link like a password until its code is consumed; after that the
-server requires a signature from the device key it pinned.
+- `relays` lists the relays the server uses. An entry can also be
+  `{"url": "...", "quic": 9000}` when the relay's QUIC address discovery port
+  isn't 7842. The CLI always writes plain URLs.
+- The link has no IP addresses. Endpoints swap those through the relay each
+  time they connect.
+- Everything is after `#`, which browsers never send to a server.
+- The code never goes over the wire. Both sides turn it into an enrollment key
+  instead.
 
-## Application handshake (inside the Noise channel)
+## Enrollment
 
-1. Client → `voidwire_hello {v:1, tunnel, deviceId, publicKeyB64, enrollmentCode?}`;
-   `deviceId` must be `hex(SHA-256(deviceKey)[0..16])`, the server rejects any other
-2. Server → `voidwire_challenge {v:1, nonce}` (fresh 32-byte nonce per connection)
-3. Client → `voidwire_auth {v:1, nonce, signature}` where the Ed25519 signature
-   covers `"voidwire/auth/1" || 0 || serverStaticKey || 0 || tunnel || 0 || nonce || 0 || deviceKey`
-4. Server → `voidwire_ready {v:1, tunnel, maxFramePayloadBytes, initialStreamWindowBytes, initialConnectionWindowBytes}`
-   then binary Paseo network-tunnel frames.
+The server has to recognize a new device by its key alone, before the device
+has sent anything. So `voidwire link` mints a random 32-byte code, and both
+sides derive a one-time Ed25519 enrollment key from it with HKDF-SHA256, salted
+with the server id. The store keeps only the enrollment public key, its tunnel
+and its expiry. That reveals nothing about the code.
 
-Failures return a generic `voidwire_error {code: "auth_failed", message: "authentication failed"}`.
-Codes are only accepted for their tunnel, before expiry, and once.
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant S as Server
+  Note over S: link: store the enrollment public key, tunnel, expiry
+  C->>S: connect with the enrollment key
+  S->>S: admission: a live enrollment key, so accept
+  C->>S: enroll {tunnel, new pairing key, signature, label}
+  S->>S: one transaction: retire the enrollment key, pin the pairing key
+  S-->>C: enrolled, then close
+  C->>S: connect with the pairing key, hello
+  S-->>C: ready
+```
 
-Relay choice is covered in [Relays](relays.md), and what the relay can see in
-[Security model](security-model.md).
+The `enroll` message carries a fresh pairing key and its signature over the
+server id, the tunnel and the enrollment public key, so nobody can pin a key
+they don't hold. The enrollment key works once, for its own tunnel, before it
+expires. It never becomes the device key: anyone who finds the link later can
+derive it.
+
+## Admission
+
+Admission happens in iroh's `after_handshake` hook, by the client's key alone.
+The hook lets in a pinned device key or a live enrollment key, and closes every
+other connection with code 1. It decides from a copy of the allowed keys in
+memory and never waits on disk or network. The server reloads that copy when
+the store changes, which it checks twice a second, and right after its own
+writes.
+
+The speed matters. A server that rejects late may already have sent a stranger
+its addresses. See [Who learns what](security-model.md#who-learns-what).
+
+## Control stream
+
+The client's first bidirectional stream is the control stream. Each message is
+JSON with a 32-bit big-endian length in front, at most 16 KiB.
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant R as Relay
+  participant S as Server
+  C->>R: QUIC handshake for the server id
+  R->>S: forwarded
+  S-->>C: TLS 1.3, both ids proven
+  S->>S: admission in after_handshake
+  C->>S: hello {tunnel}
+  S-->>C: ready {tunnel, bandwidth, max_streams}
+  Note over C,S: hole punching runs alongside, and the path may switch to direct
+  C->>S: one stream per local TCP connection
+```
+
+- A pinned device sends `hello` with its tunnel, and the server answers `ready`
+  with the tunnel's cap (bytes per second per direction, or `null`) and the
+  stream limit, 1024.
+- An enrollment key sends `enroll`, and the server answers `enrolled`.
+- Any authentication failure gets one generic `{"type": "error", "code":
+  "auth_failed"}` and a close: an unknown key, a wrong tunnel, a used or expired
+  link.
+- `hello` or `enroll` must arrive within 10 s of the handshake. The server keeps
+  at most 64 connections that haven't sent one, and closes the oldest first.
+- The client opens data streams only after `ready`. The server resets any that
+  come sooner.
+
+Connection close codes: `0` done, `1` auth failed, `2` revoked, `3` protocol
+error, `4` server shutting down. Code `5`, moved, is reserved for key
+rotation, which voidwire 2.0 doesn't have yet.
+
+## Data streams
+
+Each local TCP connection becomes one bidirectional QUIC stream, opened by the
+client. The stream's first byte is its kind; `0x01` is TCP, and other values
+are reserved.
+
+- The server dials the tunnel's registered target. Nothing in the protocol
+  names a target, so a client can't pick one.
+- A TCP half-close maps to QUIC `finish`, and back.
+- A TCP error or reset maps to a stream reset. Codes: `1` target unreachable,
+  `2` reset by the other side, `3` tunnel closing, `4` unknown stream kind.
+- QUIC flow control carries backpressure end to end. When a socket stops
+  reading, the stream's window stops the sender.
+
+If the connection to the server closes, its streams close with it. The
+client's listener stays bound, and the next local connection reconnects.
+
+## Direct paths and fallback
+
+A connection starts on the relay named in the link, so data can flow after one
+relayed round trip. While it runs, both endpoints swap address candidates
+inside the QUIC connection and try to punch through their NATs. When a direct
+UDP path works, iroh moves the connection to it without interrupting any
+stream. The relay's QUIC address discovery (UDP 7842) tells each endpoint its
+public address, which helps.
+
+When the direct path dies, the connection falls back to the relay after about
+5 s and tries direct again later. Going back to direct took 21 to 45 s in the
+spike; that follows iroh timers that can't be set. The tunnel stays up on the
+relay in the meantime.
+
+In the spike, peers behind port-preserving NATs went direct in every trial.
+With a symmetric NAT on either side, or UDP blocked, traffic stayed on the
+relay. How often real networks go direct is still unknown.
+
+voidwire turns off n0's address lookup (DNS and pkarr) and n0's relays, so
+peers find each other only through the relays in the link. Router port mapping
+(UPnP, PCP, NAT-PMP) is off unless `serve --portmap` turns it on.
+`--relay-only` turns off direct paths for one side; see the
+[security model](security-model.md#relay-only-and---bind).
+
+## Transport settings
+
+| Setting | voidwire | iroh default | Why |
+| --- | --- | --- | --- |
+| Path idle timeout | 5 s | 15 s | A dead direct path stalls transfers for about this long |
+| Path keepalive | 2 s | 5 s | Must be well under the idle timeout |
+| Concurrent bidirectional streams | 1024 | 100 | Browsers open many connections at once |
+| Unidirectional streams | 0 | 100 | Unused |
+
+## Bind modes
+
+By default iroh binds `0.0.0.0` and `[::]` and offers every address of every
+interface as a candidate: Docker bridges, VPN tunnels, VM networks. iroh takes
+at most 32 candidates per endpoint, in address order, so on a busy host the
+real addresses can be dropped. In the spike, a server with 40 extra addresses
+that sorted first didn't go direct.
+
+`--bind primary` binds IPv4 only on the interface with the default route, and
+IPv6 on `[::]`, where link-local and unique local addresses are already left
+out. The cost: a socket bound to an address that goes away can't come back, so
+the connection stays on the relay.
+
+- **`serve` defaults to `primary`.** Servers rarely change address, and the
+  server's candidates go to every enrolled device. The server checks the
+  default route every 2 s and rebuilds its endpoint, with the same id, when the
+  interface or its IPv4 address changes. Live tunnels drop and clients
+  reconnect.
+- **`connect` defaults to `all`.** Clients move between networks, where `all`
+  gets back to direct in about a second. The client's candidates go only to the
+  server it paired with. `connect --bind primary` keeps them to the one
+  interface too, and stays on the relay after an address change until it
+  reconnects.
+
+## Bandwidth caps
+
+`--bandwidth` sets a token bucket per tunnel and per direction. Every device
+and connection of the tunnel shares it. The server applies it as it copies
+stream data, and QUIC flow control pushes the backpressure to the client.
+
+The server reads the cap from the store each time a device sends `hello`. When
+`serve --port ... --bandwidth` changes it, the new rate applies from the
+tunnel's next connection, and from then on to the tunnel's open connections
+too, since they share the bucket.
+
+## Revocation
+
+`voidwire revoke` deletes the pin from the store. Within about 2 s, a running
+server closes that device's connections with code 2. From then on the hook
+rejects its key.
+
+## What's stored where
+
+The server home (`--home`, `$VOIDWIRE_HOME` or `~/.voidwire`) is created with
+mode 0700.
+
+| File | Contents |
+| --- | --- |
+| `server.key` | The server's 32-byte secret key, mode 0600. Created once: written to a temporary file and hard-linked into place, so two processes racing end with one key |
+| `server.lock` | Held by the running `serve`, so one runs per home. The OS releases it if the process dies |
+| `store.sqlite` | Tunnels and targets, caps, pinned device keys with labels, enrollment public keys with expiry, and the audit log. SQLite in WAL mode, so the CLI and a running server can write at once |
+| `relays` | The relays `serve` saved, one URL per line |
+| `serve-options` | The last `serve`'s `--bind`, `--relay-only` and `--portmap`, for `status` |
+| `logs/` | Service logs, with a launchd LaunchAgent only |
+
+A home that 0.1 used also holds `voidwire.sqlite` and `daemon-keypair.json`.
+voidwire 2 reads `voidwire.sqlite` only in `voidwire migrate`, and never
+changes either file.
+
+The client home (`--client-home`, `$VOIDWIRE_CLIENT_HOME` or
+`~/.voidwire-client`) is also mode 0700.
+
+| File | Contents |
+| --- | --- |
+| `pairings.json` | One entry per pairing: server id, relays, tunnel, label, the pairing's secret key and when it enrolled. Mode 0600 |
+| `pairings.lock` | Held while a pairing is saved, so two `connect` processes don't lose each other's pairing |

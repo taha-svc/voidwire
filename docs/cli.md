@@ -1,72 +1,340 @@
 # CLI reference
 
-Every command is `voidwire <command>` (or `vw <command>`).
+Every command is `voidwire <command>`, or `vw <command>`. `voidwire --help`
+and `voidwire <command> --help` list the same flags as this page.
 
-## On the server
+Server commands run on the machine with the app and use the server home.
+Client commands run where you want to reach the app and use the client home.
+One machine can be both.
 
-| Command | Purpose |
+| Side | Commands |
 | --- | --- |
-| `serve [--port N [--name web] [--host 127.0.0.1]] [--relay ADDRESS] [--link]` | Register a target (with `--port`) and serve every tunnel in the home; if a server already runs, just register (a new `--relay` moves it) |
-| `link --name T [--ttl S] [--label TEXT]` | Mint a single-use enrollment code and pairing link |
-| `devices --name T` | List pinned devices and pending codes |
-| `revoke --name T --device ID` | Remove a device (closes live channels) |
-| `rotate-route` | New route secret and `rt-*` id (the server key stays the same); old links stop working |
-| `status` | Show relay, route, key fingerprint, tunnels and caps |
-| `audit [--limit N]` | Recent enroll/revoke/rotation/bandwidth events from the SQLite audit log |
-| `service [--name T --port N [--bandwidth R]] [--systemd\|--launchd] [--install]` | Print (or write) the home's systemd user unit / launchd LaunchAgent for `voidwire serve`; `--install` also registers T |
+| Server | [`serve`](#serve), [`link`](#link), [`devices`](#devices), [`revoke`](#revoke), [`status`](#status), [`audit`](#audit), [`service`](#service), [`migrate`](#migrate) |
+| Client | [`connect`](#connect), [`probe`](#probe), [`whoami`](#whoami) |
 
-## On the client
+## Global options
 
-| Command | Purpose |
+All commands take these, and each reads only the home it needs.
+
+| Option | Meaning |
 | --- | --- |
-| `connect <link> [--port N] [--host 127.0.0.1] [--channels 1-8]` | Loopback listener to the tunnel; `--channels` spreads streams across relay channels |
-| `probe <link>` | Handshake only; prints negotiated limits |
-| `whoami` | Print this client's device id and public key |
+| `--home DIR` | Server home. Default `$VOIDWIRE_HOME`, else `~/.voidwire` |
+| `--client-home DIR` | Client home. Default `$VOIDWIRE_CLIENT_HOME`, else `~/.voidwire-client` |
+| `-h`, `--help` | Print help; `--help` gives the long form |
+| `-V`, `--version` | Print the version |
 
-## Options
+## Server commands
 
-- `--home DIR`: server state, default `~/.voidwire` (also `$VOIDWIRE_HOME`)
-- `--client-home DIR`: client state, default `~/.voidwire-client` (also
-  `$VOIDWIRE_CLIENT_HOME`)
-- `--relay ADDRESS`: no default; `wss://host[:port]`, `host[:port]` for TLS,
-  `ws://` only for loopback or private addresses, or `paseo` for a short test;
-  also `$VOIDWIRE_RELAY`. See [Relays](relays.md).
-- `--port N`: on `serve` and `service`, the app's port; on `connect`, the local
-  port to listen on
-- `--host`: target host, default `127.0.0.1`
-- `--bandwidth RATE`: `512k`, `2m`, `8mbit`, bytes/s, `0`/`off` to clear; per
-  direction
-- `--channels N`: client, 1-8 relay channels
+### serve
+
+```text
+voidwire serve [--port N] [--name T] [--host H] [--bandwidth RATE]
+               [--relay URL]... [--relay-only] [--bind all|primary] [--portmap]
+               [--link [--ttl S] [--label TEXT]]
+```
+
+With `--port`, `serve` registers a tunnel, or updates the tunnel of that name.
+Then it serves every tunnel in the home until ctrl-c or SIGTERM. It prints each
+tunnel, the server id, the relays and the home, then `online` once it reaches
+a relay.
+
+One `serve` runs per home, holding `server.lock`. If one is already running,
+`serve --port` writes the tunnel to the store and exits, and the running server
+uses it from the next connection on. `--link` then prints a link with the
+relays saved in the home. `--relay`, `--relay-only`, `--bind` and `--portmap`
+only apply when this `serve` starts the server.
+
+| Flag | Meaning |
+| --- | --- |
+| `-p`, `--port N` | Port of the app. Registers the tunnel, or updates its target if it exists |
+| `-n`, `--name T` | Tunnel name, default `web`: up to 63 lowercase letters, digits, `_` and `-`, starting with a letter or digit. Without `--port`, it picks the tunnel `--link` is for |
+| `--host H` | Host of the app, default `127.0.0.1`. See [Targets](#targets). Needs `--port` |
+| `-b`, `--bandwidth RATE` | Cap per direction for the whole tunnel. See [Rates](#rates). Needs `--port`. Without it, an existing tunnel keeps its cap |
+| `--relay URL` | Relay to serve on. Repeat it for a fallback list. See [Choosing the relay](#choosing-the-relay) |
+| `--relay-only` | No direct paths: the server reaches devices only through the relay, so no device learns its IP |
+| `--bind all\|primary` | Local addresses offered to devices for direct paths. Default `primary`: IPv4 only on the interface with the default route, and IPv6. `all` offers every interface, Docker bridges and VPNs included |
+| `--portmap` | Ask the router for a port mapping (UPnP, PCP, NAT-PMP). Off by default |
+| `--link` | Also print a pairing link, for `--name` or the only tunnel |
+| `--ttl S` | Seconds the link stays usable, 30 to 86400, default 600. Needs `--link` |
+| `--label TEXT` | Label for the device that uses the link. Needs `--link` |
+
+With `--bind primary`, the server checks the default route every 2 s. When the
+interface or its IPv4 address changes, it rebuilds its endpoint with the same
+id. Live tunnels drop and clients reconnect.
+
+#### Targets
+
+The server dials only the host and port registered for a tunnel. `--host` must
+be `localhost` or an IP address that is loopback or private: `127.0.0.0/8`,
+`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `::1` or
+`fc00::/7`. Link-local addresses and the cloud metadata addresses
+`169.254.169.254`, `100.100.100.200` and `fd00:ec2::254` are refused. Host
+names other than `localhost` are refused.
+
+#### Rates
+
+`--bandwidth` takes `512k` (KiB/s), `2m` (MiB/s), `1g` (GiB/s), `8mbit` or
+`256kbit` (bits per second), or a plain number of bytes per second. Units are
+binary, so `8mbit` is 1 MiB/s. `0`, `off`, `none` and `unlimited` clear the cap.
+
+### link
+
+```text
+voidwire link --name T [--ttl S] [--label TEXT]
+```
+
+Mints a single-use pairing link for tunnel `T`, with the relays saved in the
+home. This works while `serve` runs; the running server picks the link up
+within about half a second. The home needs a tunnel and a saved relay, which
+the first `serve` provides.
+
+| Flag | Meaning |
+| --- | --- |
+| `-n`, `--name T` | Tunnel the link enrolls a device for |
+| `--ttl S` | Seconds the link stays usable, 30 to 86400, default 600 |
+| `--label TEXT` | Label for the device that uses the link |
+
+The store keeps only the link's enrollment public key, so a link can't be shown
+again later. Treat it like a password until a device has used it.
+
+### devices
+
+```text
+voidwire devices --name T
+```
+
+Lists the devices pinned to tunnel `T`, each with its device id, when it
+enrolled and its label. Then it lists the links that are still usable, with
+their expiry and label.
+
+| Flag | Meaning |
+| --- | --- |
+| `-n`, `--name T` | Tunnel name |
+
+### revoke
+
+```text
+voidwire revoke --name T --device ID
+```
+
+Unpins a device. A running server closes that device's connections within
+about 2 s and refuses it from then on.
+
+| Flag | Meaning |
+| --- | --- |
+| `-n`, `--name T` | Tunnel name |
+| `--device ID` | Device id, as `devices` and the client's `whoami` list it |
+
+The revoked client keeps its saved pairing. `connect` reuses a saved pairing
+for the same server and tunnel even when given a new link, so a revoked device
+can't pair again from the same client home. Use another `--client-home` for
+the new pairing.
+
+### status
+
+```text
+voidwire status
+```
+
+Shows the home, the server id, the saved relays, whether a `serve` is running,
+the network options of the last `serve` (`--bind`, `--relay-only`,
+`--portmap`), and each tunnel with its target, cap and number of devices.
+
+### audit
+
+```text
+voidwire audit [--limit N]
+```
+
+Shows the newest entries of the audit log in the store, newest first. Events
+are `tunnel_added`, `tunnel_updated`, `enrollment_added` (a link was minted),
+`device_enrolled` and `device_revoked`.
+
+| Flag | Meaning |
+| --- | --- |
+| `--limit N` | Most entries to show, 1 to 1000, default 20 |
+
+### service
+
+```text
+voidwire service [--port N [--name T] [--host H] [--bandwidth RATE]]
+                 [--relay URL]... [--systemd | --launchd] [--install]
+```
+
+Prints the systemd user unit (Linux) or launchd LaunchAgent (macOS) that keeps
+`voidwire serve` running for the home. Without `--install` it changes nothing.
+
+With `--install` it saves the relays, registers the `--port` tunnel, writes the
+file and prints the commands that start it. It never runs them. The relays come
+from `--relay`, then `$VOIDWIRE_RELAY`, then the ones already saved; there is no
+prompt, so it fails if none is set.
+
+| Flag | Meaning |
+| --- | --- |
+| `-p`, `--port N` | Port of the app. `--install` registers or updates the tunnel |
+| `-n`, `--name T` | Tunnel name, default `web`. Needs `--port` |
+| `--host H` | Host of the app, default `127.0.0.1`. Needs `--port` |
+| `-b`, `--bandwidth RATE` | Cap per direction. Needs `--port` |
+| `--relay URL` | Relay to serve on, saved by `--install`. Repeat it for a fallback list |
+| `--systemd` | A systemd user unit. The default on Linux |
+| `--launchd` | A launchd LaunchAgent. The default on macOS |
+| `--install` | Write the file and print the commands that start it, instead of printing the file |
+
+There is one unit per home, and it serves every tunnel registered there. The
+default home's unit is `voidwire-server.service` in
+`$XDG_CONFIG_HOME/systemd/user/` (else `~/.config/systemd/user/`), or
+`dev.voidwire.server.plist` in `~/Library/LaunchAgents/`. Another home gets
+`server-` and 8 hex digits of a hash of its path instead of `server`. The
+LaunchAgent logs to `<home>/logs/`.
+
+The unit runs `voidwire serve --home <home>` from the binary's full path, with
+no other flags, so the service uses the default `--bind primary` with direct
+paths allowed. If `VOIDWIRE_RELAY_CA` is set, the unit sets it too.
+
+### migrate
+
+```text
+voidwire migrate [--from DIR]
+```
+
+Copies the tunnels, targets and caps of a voidwire 0.1 home into the v2 store
+in `--home`. 0.1's `voidwire.sqlite` is opened read-only and left as it was.
+Tunnels with an invalid name or target are skipped. A tunnel already in the v2
+store under the same name stays as it is. Running it twice adds nothing.
+
+| Flag | Meaning |
+| --- | --- |
+| `--from DIR` | 0.1 home holding `voidwire.sqlite`. Default: the home itself, since 0.1 and v2 both default to `~/.voidwire` |
+
+Devices and unused codes don't carry over, because the server's key changes.
+Each device pairs again with a link from `voidwire link`. Relays don't carry
+over either, so the first `serve` needs `--relay`.
+
+## Client commands
+
+### connect
+
+```text
+voidwire connect <LINK|TUNNEL> [--port N] [--host IP] [--relay-only] [--bind all|primary]
+```
+
+Opens a local listener for a tunnel, then runs until ctrl-c or SIGTERM. It
+prints the address it listens on. Each local TCP connection becomes its own
+QUIC stream. If the connection to the server drops, the listener stays bound
+and the next local connection reconnects.
+
+The argument is a pairing link or the tunnel name of a saved pairing:
+
+- **A link.** If the client home already has a pairing for that server and
+  tunnel, `connect` uses it and leaves the link unused. Otherwise it enrolls:
+  it makes a new key for this pairing, has the server pin it, and saves the
+  pairing in `pairings.json`. A link minted moments ago can be refused while
+  the server loads it, so `connect` retries for 2 s.
+- **A tunnel name.** `connect` uses the saved pairing for that tunnel. If
+  several servers have a tunnel of that name, pass the link instead.
+
+| Flag | Meaning |
+| --- | --- |
+| `-p`, `--port N` | Local port to listen on. Default 0 picks a free one |
+| `--host IP` | Local address to listen on, default `127.0.0.1`. Anything that can reach it can use the tunnel |
+| `--relay-only` | Reach the server only through the relay, so it never learns this host's IP |
+| `--bind all\|primary` | Local addresses offered to the server for direct paths. Default `all`. `primary` offers IPv4 only on the default-route interface, and IPv6 |
+
+`--bind all` gets back to a direct path about a second after the client moves
+to another network. With `--bind primary`, the client doesn't rebuild its
+endpoint when its IPv4 address changes. The connection stays on the relay
+until it reconnects.
+
+### probe
+
+```text
+voidwire probe <LINK|TUNNEL>
+```
+
+Connects once and prints what the server granted, then the path and its round
+trip. The path is `direct` if one is picked within 3 s, else `relay`. A link
+enrolls first, as with `connect`, so `probe` uses it up. `probe` has no flags of
+its own; it uses `connect`'s defaults.
+
+```text
+ready: tunnel web (server 1a2b3c4d5e), bandwidth none, max streams 1024
+path: direct (rtt 12 ms)
+```
+
+### whoami
+
+```text
+voidwire whoami
+```
+
+Lists the client's pairings: device id, tunnel, server id, relays and label.
+The device id is what `devices` shows on the server and what `revoke --device`
+takes.
+
+## Choosing the relay
+
+There is no default relay. `serve` takes the first of these that gives one:
+
+1. `--relay` flags, in order.
+2. `$VOIDWIRE_RELAY`, a comma-separated list.
+3. The relays saved in `<home>/relays`, one URL per line.
+4. A prompt, if stdin and stdout are a terminal. It asks up to 3 times, and an
+   empty answer gives up.
+
+Otherwise `serve` stops and says how to get a relay. A choice from steps 1, 2
+or 4 replaces `<home>/relays`. `link`, and `serve` while another one runs, use
+only the saved relays. Every link lists the relays, and a client uses the ones
+from the link it paired with.
+
+A relay address is `https://host[:port]`, or `host[:port]` for the same. Plain
+`http://` works only for loopback and private hosts. The address must be just a
+host and port, with no path. See [Relays](relays.md) for running one.
+
+## Environment variables
+
+| Variable | Meaning |
+| --- | --- |
+| `VOIDWIRE_HOME` | Server home when there is no `--home`. Empty counts as unset |
+| `VOIDWIRE_CLIENT_HOME` | Client home when there is no `--client-home`. Empty counts as unset |
+| `VOIDWIRE_RELAY` | Relays for `serve` and `service --install` when there is no `--relay`, separated by commas |
+| `VOIDWIRE_RELAY_CA` | Path to a PEM file of extra CA roots for the relay's TLS certificate, for a relay with a private CA. An unreadable or empty file is an error |
+| `RUST_LOG` | Log filter for stderr, default `warn`. For example `RUST_LOG=info`, or `RUST_LOG=voidwire_core=debug` |
+
+On error, voidwire prints `error: ...` to stderr and exits with status 1. A
+usage error exits with status 2.
 
 ## Examples
 
 ```sh
-# With a 2 MiB/s per-direction cap
+# A 2 MiB/s cap per direction, shared by every device of the tunnel
 voidwire serve --port 3000 --name web --bandwidth 2m --link
 
-# Spread concurrent streams across two relay channels
-voidwire connect 'voidwire://v1#...' --port 8080 --channels 2
+# A second tunnel on the running server, and a link for it
+voidwire serve --port 5432 --name db --link --label "laptop"
+
+# Keep this host's IP from devices
+voidwire serve --relay-only
 
 # Devices, links and state
-voidwire link --name web --ttl 300 --label "laptop"
+voidwire link --name web --ttl 300 --label "phone"
 voidwire devices --name web
-voidwire revoke --name web --device <deviceId>
-voidwire rotate-route
+voidwire revoke --name web --device <device-id>
 voidwire status
-voidwire audit --limit 20
+voidwire audit --limit 50
+
+# Client: reconnect with the saved pairing, relay only, on a fixed port
+voidwire connect web --port 8080 --relay-only
+voidwire probe web
+voidwire whoami
+
+# Import a 0.1 home
+voidwire migrate --from /path/to/old/home
 ```
 
-## Services and Docker
+Services:
 
 ```sh
-pnpm build
-voidwire service --name web --port 3000 --print      # inspect the home's unit/plist
-voidwire service --name web --port 3000 --install    # register "web", write the unit, print activation commands
+voidwire service --name web --port 3000              # print the unit, change nothing
+voidwire service --name web --port 3000 --relay https://relay.example.com --install
 voidwire service --name api --port 4000 --install    # same unit; it now serves "api" too
-docker build -t voidwire .                    # daemon image (no exposed ports)
-docker run -d --network host -v voidwire:/data -e VOIDWIRE_RELAY=wss://relay.example.com \
-  voidwire serve --port 3000 --name web --link
 ```
-
-Service files run the built `dist/cli/voidwire.js`; from a source checkout,
-run `pnpm build` first (`voidwire service` refuses otherwise).
