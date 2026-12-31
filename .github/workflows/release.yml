@@ -178,12 +178,28 @@ jobs:
           fi
       - name: GitHub release
         run: |
-          assets=(dist/voidwire-"$VERSION"-*.tar.gz dist/SHA256SUMS dist/voidwire.rb "dist/voidwire-$VERSION.tgz")
+          assets=(SHA256SUMS voidwire.rb "voidwire-$VERSION.tgz")
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+            aarch64-apple-darwin x86_64-apple-darwin; do
+            assets+=("voidwire-$VERSION-$target.tar.gz")
+          done
           if gh release view "v$VERSION" > /dev/null 2>&1; then
-            gh release upload "v$VERSION" --clobber "${assets[@]}"
+            # why: a re-run rebuilds the tarballs, and their bytes (so their
+            # checksums) differ. The published assets are what npm's
+            # checksums.json and the formula point at, so they are kept and
+            # the later jobs use them, never the rebuilt ones.
+            rm -rf dist && mkdir dist
+            gh release download "v$VERSION" --dir dist
+            for asset in "${assets[@]}"; do
+              if [ ! -f "dist/$asset" ]; then
+                echo "::error::release v$VERSION exists without $asset; delete the release (not the tag) and re-run"
+                exit 1
+              fi
+            done
+            (cd dist && sha256sum -c SHA256SUMS)
           else
-            gh release create "v$VERSION" --verify-tag \
-              --title "voidwire $VERSION" --notes-file notes.md "${assets[@]}"
+            (cd dist && gh release create "v$VERSION" --verify-tag \
+              --title "voidwire $VERSION" --notes-file ../notes.md "${assets[@]}")
           fi
       - uses: actions/upload-artifact@v7
         with:
@@ -226,6 +242,10 @@ jobs:
           password: ${{ github.token }}
       - name: Build and push
         run: |
+          if docker buildx imagetools inspect "$IMAGE:$VERSION" > /dev/null 2>&1; then
+            echo "$IMAGE:$VERSION is already on GHCR"
+            exit 0
+          fi
           docker buildx build --platform linux/amd64,linux/arm64 \
             -t "$IMAGE:$VERSION" -t "$IMAGE:latest" --push .
 
