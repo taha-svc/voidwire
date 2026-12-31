@@ -7,6 +7,25 @@ things).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-31
+
+No changes to the `voidwire` binary or protocol. This release moves
+publishing into CI.
+
+### Changed
+
+- A new version on `main` now publishes itself. GitHub Actions builds the
+  binaries, tags the commit, makes the GitHub release, pushes the image to
+  GHCR, publishes the npm package and updates the Homebrew tap. Pushes that
+  don't change the version publish nothing.
+- npm releases use npm's trusted publishing (OIDC from the release workflow),
+  so they come with a provenance attestation and need no stored npm token.
+- The Homebrew tap is updated with a deploy key scoped to the tap repository.
+- CI actions updated: `actions/checkout` and `actions/setup-node` v7,
+  `actions/upload-artifact` v7, `actions/download-artifact` v8,
+  `docker/login-action` and `docker/setup-buildx-action` v4. Dependabot also
+  watches the release image's and the NAT lab's base images.
+
 ## [0.2.0] - 2026-12-31
 
 voidwire 0.2 is a rewrite in Rust on a new protocol, built on
@@ -125,7 +144,8 @@ First public release.
 - One server per home, SQLite state with locked read-modify-write updates,
   systemd and launchd service files, and a Docker image.
 
-[Unreleased]: https://github.com/taha-svc/voidwire/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/taha-svc/voidwire/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/taha-svc/voidwire/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/taha-svc/voidwire/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/taha-svc/voidwire/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/taha-svc/voidwire/releases/tag/v0.1.0

@@ -1,6 +1,6 @@
 {
   "name": "voidwire",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Installs the voidwire binary: end-to-end encrypted access to any TCP port behind NAT",
   "author": "Taha Khan <taha1112@gmail.com>",
   "license": "Apache-2.0",

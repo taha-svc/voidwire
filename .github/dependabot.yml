@@ -19,3 +19,9 @@ updates:
     directory: /deploy/iroh-relay
     schedule:
       interval: weekly
+
+  # The release image's base (root Dockerfile) and the NAT lab's base image.
+  - package-ecosystem: docker
+    directories: ["/", "/lab"]
+    schedule:
+      interval: weekly
