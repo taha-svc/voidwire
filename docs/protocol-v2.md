@@ -1,8 +1,10 @@
-# Protocol v2 (draft)
+# Protocol v2
 
-Status: design draft. Nothing here ships yet, and voidwire 0.1 stays the
-current release. The numbers come from the iroh spike in
-[`spikes/iroh-tcp/RESULTS.md`](../spikes/iroh-tcp/RESULTS.md).
+Status: implemented in voidwire 0.2.0, except key rotation (see below). The
+numbers come from the iroh spike in
+[`spikes/iroh-tcp/RESULTS.md`](../spikes/iroh-tcp/RESULTS.md) and from the
+NAT lab in [`lab/`](../lab/lab.sh). For how to use it, see
+[How voidwire works](how-it-works.md) and the [CLI reference](cli.md).
 
 v2 moves voidwire from Paseo's relay protocol to [iroh](https://iroh.computer):
 QUIC with hole punching, written in Rust. Peers start on a relay and switch to
@@ -253,8 +255,9 @@ sequenceDiagram
 
 ## Key rotation
 
-0.1's `rotate-route` minted a new route and invalidated every link. In v2 the
-route is the server key, so `voidwire rotate-key` replaces it. The proposal:
+Not in 0.2.0 (open question 7). 0.1's `rotate-route` minted a new route and
+invalidated every link. In v2 the route is the server key, so a future
+`voidwire rotate-key` would replace it. The proposal:
 
 1. Write the new key and keep the old one as `server.key.old` for a grace
    period (default 7 days). Device pins stay. Unused codes are cancelled,
@@ -446,19 +449,19 @@ v2 uses iroh-relay, matching the iroh crate version.
 
 ## Implementation plan
 
-The task breakdown is in
-[`docs/specs/phase-01-protocol-v2/TASKS.md`](specs/phase-01-protocol-v2/TASKS.md).
+Done in 0.2.0, apart from item 6 and key rotation.
 
 1. **`crates/voidwire-core`**: link parsing, the store (rusqlite with bundled
    SQLite in WAL mode, so the CLI and the server write without the 0.1
    snapshot lock), enrollment, the control protocol, serve and connect,
    bandwidth buckets.
 2. **`crates/voidwire`**: the CLI, with the same commands as 0.1 except
-   `rotate-route` (now `rotate-key`) and `--channels` (gone), plus `migrate`.
-   The `vw` alias stays.
+   `rotate-route` and `--channels` (gone), plus `migrate`, `probe` and
+   `service` flags for the network options. The `vw` alias stays.
 3. **Tests**: unit tests for links, the store and enrollment. Integration
-   tests that run an in-process relay (iroh's `test-utils`). The Docker NAT
-   lab from the spike as an opt-in CI job, since it needs `NET_ADMIN`.
+   tests that run an in-process relay (iroh's `test-utils`), and a
+   process-level end-to-end test. The Docker NAT lab (`lab/`) as an opt-in
+   workflow, since it needs `NET_ADMIN`.
 4. **Relay**: `deploy/iroh-relay/` replaces 0.1's `deploy/relay/`; then rework the public
    relay limits around mostly-direct traffic.
 5. **Distribution**: static binaries for Linux and macOS, a Homebrew tap, a
@@ -469,14 +472,17 @@ The task breakdown is in
 
 1. **Hold hole punching until accepted.** Tested: a rejection in
    `after_handshake` without waiting leaked nothing in 10 of 10 trials, and a
-   50 ms delay leaked the address. Ask iroh upstream for a guarantee, such as
-   running the hooks before `register_connection` or a setting that holds
-   address candidates until the application accepts the connection.
+   50 ms delay leaked the address. iroh tracks the guarantee in
+   [n0-computer/iroh#3535](https://github.com/n0-computer/iroh/issues/3535):
+   running the hooks before `register_connection`, or a per-connection
+   relay-only accept.
 2. **Candidate filtering upstream.** Tested: binding to the default-route
    interface keeps Docker and VPN addresses out and fixes the 32-candidate
-   cap, but loses direct after the bound address changes. Ask iroh for a
-   filter on local candidates, and for the cap to keep public and LAN
-   addresses first.
+   cap, but loses direct after the bound address changes (0.2.0 rebuilds the
+   server endpoint then). A filter on local candidates is
+   [n0-computer/iroh#4399](https://github.com/n0-computer/iroh/issues/4399),
+   with PR #4397. The cap dropping public addresses past 32 candidates has no
+   upstream issue yet.
 3. **Real-world direct rate.** Measure across real networks (phone hotspots,
    other homes, offices) to size the public relay.
 4. **IPv6.** Untested. With IPv6 on both ends no NAT is involved, which should
