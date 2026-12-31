@@ -379,7 +379,8 @@ Paths below are relative to the repo root. Core code lives in
 | After **T4, T7** | `T8` (`admission.rs`) |
 | After **T2, T6** | `T17` (`crates/voidwire/src/relay_choice.rs`) |
 | After **T3, T8, T9** | `T10` (`server.rs`) |
-| After **T10** | `T12` (`streams.rs`) ∥ `T13` (`revoke.rs`) ∥ `T14` (`client.rs`, `pairings.rs`) ∥ `T16` (`netchange.rs`) |
+| After **T10** | `T12` (`streams.rs`) ∥ `T13` (`revoke.rs`, call site in `server.rs`) ∥ `T14` (`client.rs`, `pairings.rs`) |
+| After **T13** | `T16` (`netchange.rs`, endpoint rebuild in `server.rs`) |
 | After **T12, T14** | `T15` (`listener.rs`) |
 | After **T13, T17** | `T18` (`crates/voidwire/src/cmd/server.rs`) |
 | After **T15, T17** | `T19` (`crates/voidwire/src/cmd/client.rs`) |
@@ -387,8 +388,10 @@ Paths below are relative to the repo root. Core code lives in
 | After **T18, T19, T22** | `T23` (`crates/voidwire/tests/`, `.github/workflows/nat-lab.yml`) ∥ `T24` (`README.md`, `docs/`) |
 | After **T23, T24** | `T25` (`.github/workflows/release.yml`, `package.json`, `Formula/`) |
 
-T10 and T13 both close connections; T13 adds `revoke.rs` and only a call site
-in `server.rs`, landed after T10 merges.
+T10 leaves the integration points the next gate needs: `TunnelCtx`, a
+`streams::serve_stream` stub that T12 fills in, and a registry of live
+connections by client key for T13. T13 and T16 both edit `server.rs`, so T16
+waits for T13.
 
 ## Critical paths
 
