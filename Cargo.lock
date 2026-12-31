@@ -3957,10 +3957,12 @@ version = "0.2.0-dev"
 dependencies = [
  "anyhow",
  "assert_cmd",
+ "base64 0.23.1",
  "clap",
  "iroh-relay",
  "predicates",
  "rusqlite",
+ "rustls-pki-types",
  "sha2",
  "tempfile",
  "tokio",

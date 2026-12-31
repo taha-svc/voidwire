@@ -94,6 +94,9 @@ enum Cmd {
         server: EndpointId,
         #[arg(long, default_value_t = 5000)]
         wait_ms: u64,
+        /// ALPN to offer, e.g. voidwire/2 against a real voidwire serve.
+        #[arg(long, default_value = "voidwire-spike/0")]
+        alpn: String,
     },
     Blast {
         #[arg(long)]
@@ -121,7 +124,9 @@ async fn main() -> Result<()> {
             connect(relay, relay_quic_port, server, listen).await
         }
         Cmd::Sink { listen } => sink(listen).await,
-        Cmd::Leak { relay, relay_quic_port, server, wait_ms } => leak(relay, relay_quic_port, server, wait_ms).await,
+        Cmd::Leak { relay, relay_quic_port, server, wait_ms, alpn } => {
+            leak(relay, relay_quic_port, server, wait_ms, alpn).await
+        }
         Cmd::Blast { to, down, mib } => blast(to, down, mib).await,
     }
 }
@@ -376,10 +381,10 @@ impl iroh::endpoint::EndpointHooks for RejectAll {
     }
 }
 
-async fn leak(relay: RelayUrl, quic_port: u16, server: EndpointId, wait_ms: u64) -> Result<()> {
+async fn leak(relay: RelayUrl, quic_port: u16, server: EndpointId, wait_ms: u64, alpn: String) -> Result<()> {
     let ep = endpoint(relay.clone(), quic_port, None, false).await?;
     let started = Instant::now();
-    let res = ep.connect(EndpointAddr::new(server).with_relay_url(relay), ALPN).await;
+    let res = ep.connect(EndpointAddr::new(server).with_relay_url(relay), alpn.as_bytes()).await;
     let connect = match &res {
         Ok(_) => "ok".to_string(),
         Err(e) => format!("error: {e}"),

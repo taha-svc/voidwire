@@ -42,6 +42,7 @@ async fn builder_has_v2_transport_and_privacy_settings() {
     for want in [
         "max_concurrent_bidi_streams: 1024,",
         "max_concurrent_uni_streams: 0,",
+        "max_idle_timeout: Some(15000),",
         "default_path_max_idle_timeout: Some(5s)",
         "default_path_keep_alive_interval: Some(2s)",
         " keep_alive_interval: Some(2s)",

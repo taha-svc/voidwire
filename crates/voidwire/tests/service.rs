@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use assert_cmd::Command;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use predicates::str::contains;
 use voidwire_cli::service::{render_launchd_plist, render_systemd_unit};
 
@@ -40,7 +42,7 @@ LimitNOFILE=4096
 [Install]
 WantedBy=default.target
 "#;
-    let unit = render_systemd_unit(Path::new(HOME), Path::new(EXE));
+    let unit = render_systemd_unit(Path::new(HOME), Path::new(EXE), None);
     assert_eq!(unit, expected);
 }
 
@@ -76,8 +78,27 @@ fn launchd_plist_runs_serve_for_the_home_and_keeps_it_alive() {
 </dict>
 </plist>
 "#;
-    let plist = render_launchd_plist(Path::new(HOME), Path::new(EXE));
+    let plist = render_launchd_plist(Path::new(HOME), Path::new(EXE), None);
     assert_eq!(plist, expected);
+}
+
+#[test]
+fn a_relay_ca_goes_into_the_unit_and_plist_environment() {
+    let ca = Path::new("/etc/voidwire/relay & ca.pem");
+    let unit = render_systemd_unit(Path::new(HOME), Path::new(EXE), Some(ca));
+    let env = "Environment=\"VOIDWIRE_HOME=/srv/tom & jerry\"
+Environment=\"VOIDWIRE_RELAY_CA=/etc/voidwire/relay & ca.pem\"
+Restart=always
+";
+    assert!(unit.contains(env), "{unit}");
+    let plist = render_launchd_plist(Path::new(HOME), Path::new(EXE), Some(ca));
+    let env = "      <key>VOIDWIRE_HOME</key>
+      <string>/srv/tom &amp; jerry</string>
+      <key>VOIDWIRE_RELAY_CA</key>
+      <string>/etc/voidwire/relay &amp; ca.pem</string>
+    </dict>
+";
+    assert!(plist.contains(env), "{plist}");
 }
 
 /// `voidwire --home <home> service`, with HOME and XDG_CONFIG_HOME in `user`
@@ -103,6 +124,7 @@ fn service(user: &Path, home: &Path) -> Command {
         .env("XDG_CONFIG_HOME", user.join("config"))
         .env("PATH", path)
         .env_remove("VOIDWIRE_RELAY")
+        .env_remove("VOIDWIRE_RELAY_CA")
         .env_remove("VOIDWIRE_HOME")
         .timeout(Duration::from_secs(30));
     cmd
@@ -274,4 +296,37 @@ fn install_refuses_a_bad_tunnel_or_no_relay_before_writing_anything() {
         .assert()
         .failure()
         .stderr(contains("cannot be used with"));
+}
+
+#[test]
+fn service_puts_an_absolute_voidwire_relay_ca_in_the_unit_and_refuses_an_unreadable_one() {
+    let user = tempfile::tempdir().unwrap();
+    let home = user.path().join(".voidwire");
+    let (certs, _) = iroh_relay::server::testing::self_signed_tls_certs_and_config();
+    let pem = format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        STANDARD.encode(&certs[0])
+    );
+    fs::write(user.path().join("ca.pem"), pem).unwrap();
+    let out = stdout(
+        service(user.path(), &home)
+            .current_dir(user.path())
+            .env("VOIDWIRE_RELAY_CA", "ca.pem")
+            .arg("--systemd"),
+    );
+    let env = format!(
+        "\nEnvironment=VOIDWIRE_RELAY_CA={}\n",
+        user.path().join("ca.pem").display()
+    );
+    assert!(out.contains(&env), "{out}");
+
+    let out = stdout(service(user.path(), &home).arg("--systemd"));
+    assert!(!out.contains("VOIDWIRE_RELAY_CA"), "{out}");
+    service(user.path(), &home)
+        .env("VOIDWIRE_RELAY_CA", user.path().join("missing.pem"))
+        .args(["--systemd", "--install", "--relay", "http://127.0.0.1:3340"])
+        .assert()
+        .failure()
+        .stderr(contains("VOIDWIRE_RELAY_CA: reading"));
+    assert!(!home.exists());
 }
