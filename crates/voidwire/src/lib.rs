@@ -4,11 +4,15 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use tracing_subscriber::EnvFilter;
 use voidwire_core::home::default_home;
+use voidwire_core::pairings::default_client_home;
 
+mod client_commands;
 pub mod relay_choice;
 mod server_commands;
 
+use client_commands::ConnectArgs;
 use server_commands::{LinkArgs, ServeArgs};
 
 #[derive(Parser)]
@@ -21,6 +25,9 @@ struct Cli {
     /// Server home [default: $VOIDWIRE_HOME, else ~/.voidwire]
     #[arg(long, global = true, value_name = "DIR")]
     home: Option<PathBuf>,
+    /// Client home [default: $VOIDWIRE_CLIENT_HOME, else ~/.voidwire-client]
+    #[arg(long, global = true, value_name = "DIR")]
+    client_home: Option<PathBuf>,
     #[command(subcommand)]
     command: Commands,
 }
@@ -54,15 +61,31 @@ enum Commands {
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=1000))]
         limit: u32,
     },
+    /// Listen locally for a tunnel, enrolling first if given a pairing link
+    Connect(ConnectArgs),
+    /// Connect once, then print the path (direct or relay) and its round trip
+    Probe {
+        /// Pairing link, or the tunnel name of a saved pairing
+        #[arg(value_name = "LINK|TUNNEL")]
+        target: String,
+    },
+    /// List this client's pairings with their device ids
+    Whoami,
 }
 
 /// Entry point shared by the `voidwire` and `vw` binaries.
 pub fn run() -> ExitCode {
     let cli = Cli::parse();
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
     let home = cli.home.unwrap_or_else(default_home);
+    let client_home = cli.client_home.unwrap_or_else(default_client_home);
     let result = tokio::runtime::Runtime::new()
         .map_err(anyhow::Error::from)
-        .and_then(|runtime| runtime.block_on(dispatch(&home, cli.command)));
+        .and_then(|runtime| runtime.block_on(dispatch(&home, &client_home, cli.command)));
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -72,7 +95,7 @@ pub fn run() -> ExitCode {
     }
 }
 
-async fn dispatch(home: &Path, command: Commands) -> anyhow::Result<()> {
+async fn dispatch(home: &Path, client_home: &Path, command: Commands) -> anyhow::Result<()> {
     match command {
         Commands::Serve(args) => server_commands::serve(home, args).await,
         Commands::Link(args) => server_commands::link(home, args),
@@ -80,5 +103,8 @@ async fn dispatch(home: &Path, command: Commands) -> anyhow::Result<()> {
         Commands::Revoke { name, device } => server_commands::revoke(home, &name, &device),
         Commands::Status => server_commands::status(home),
         Commands::Audit { limit } => server_commands::audit(home, limit),
+        Commands::Connect(args) => client_commands::connect(client_home, args).await,
+        Commands::Probe { target } => client_commands::probe(client_home, &target).await,
+        Commands::Whoami => client_commands::whoami(client_home),
     }
 }
