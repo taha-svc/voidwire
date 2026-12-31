@@ -370,7 +370,7 @@ fn urls(relays: &[RelayEntry]) -> String {
 }
 
 /// A rate as 0.1's `formatRate`: `2m`, `512k`, else bytes.
-fn format_rate(bytes: u64) -> String {
+pub(crate) fn format_rate(bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
     if bytes.is_multiple_of(MIB) {
         format!("{}m", bytes / MIB)

@@ -70,9 +70,12 @@ pub async fn probe(home: &Path, target: &str) -> anyhow::Result<()> {
     let options = ClientOptions::default();
     let pairing = pairing(home, target, &options).await?;
     let ready = client::connect(&pairing, &options).await?;
-    let bandwidth = ready
-        .bandwidth
-        .map_or("none".into(), |b| format!("{b} bytes/s each direction"));
+    let bandwidth = ready.bandwidth.map_or("none".into(), |b| {
+        format!(
+            "{}/s each direction",
+            crate::server_commands::format_rate(b)
+        )
+    });
     println!(
         "ready: tunnel {} (server {}), bandwidth {bandwidth}, max streams {}",
         pairing.tunnel,

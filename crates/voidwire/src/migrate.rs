@@ -76,10 +76,10 @@ pub fn migrate(home: &Path, from: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `host:port, cap N B/s`, or `host:port, no cap`.
+/// `host:port, cap 2m/s`, or `host:port, no cap`.
 fn describe(t: &Tunnel) -> String {
-    let cap = t
-        .bandwidth
-        .map_or("no cap".into(), |b| format!("cap {b} B/s"));
+    let cap = t.bandwidth.map_or("no cap".into(), |b| {
+        format!("cap {}/s", crate::server_commands::format_rate(b))
+    });
     format!("{}:{}, {cap}", t.target_host, t.target_port)
 }

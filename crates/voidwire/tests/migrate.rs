@@ -105,7 +105,7 @@ fn migrate_keeps_a_differing_v2_tunnel_and_skips_tunnels_v2_refuses() {
             "skipped tunnel \"dns\": target 8.8.8.8:53: target must be a loopback or private address",
         ))
         .stdout(contains(
-            "kept tunnel \"web\" -> 127.0.0.1:3001, no cap, which differs from 0.1's 127.0.0.1:3000, cap 2097152 B/s",
+            "kept tunnel \"web\" -> 127.0.0.1:3001, no cap, which differs from 0.1's 127.0.0.1:3000, cap 2m/s",
         ))
         .stdout(contains("imported 1 of 4 tunnels"));
     let tunnels = Store::open(&store_path(&home)).unwrap().tunnels().unwrap();
