@@ -1,8 +1,18 @@
 # Security policy
 
-voidwire is experimental (0.x) and has not had an independent security review.
+voidwire is experimental and has not had an independent security review.
 Please report vulnerabilities privately so they can be fixed before details
 are public.
+
+## Supported versions
+
+| Version | Supported |
+| --- | --- |
+| 2.x (unreleased, built from this branch) | Yes |
+| 0.1.x | Yes, until 2.0 ships |
+
+Fixes for 0.1 go into the latest 0.1 release. There are no long-term support
+branches.
 
 ## Reporting a vulnerability
 
@@ -12,12 +22,22 @@ Use GitHub's private vulnerability reporting: open the repository's
 possible, email taha1112@gmail.com with "voidwire security" in the subject.
 
 Include what you found, how to reproduce it, and the version or commit. You can
-expect an acknowledgement within a few days. Fixes go into the latest 0.x
-release; there are no long-term support branches yet.
+expect an acknowledgement within a few days.
 
 ## Scope
 
-In scope:
+In scope for voidwire 2:
+
+- enrollment: link codes, the enrollment keys derived from them, and `enroll`
+  signatures
+- admission in the `after_handshake` hook, and what a refused peer learns
+- pairing links and the server id the client checks
+- key and state storage (`server.key` and `store.sqlite` in `~/.voidwire`,
+  `pairings.json` in `~/.voidwire-client`)
+- data streams, bandwidth caps and the fixed-target policy
+- the CLI, including `service`, `migrate` and `VOIDWIRE_RELAY_CA`
+
+In scope for 0.1:
 
 - the device sign-in protocol (challenge, signed bytes, enrollment codes)
 - pairing links and server key pinning
@@ -27,15 +47,23 @@ In scope:
 
 Out of scope here, please report upstream:
 
-- Paseo's relay software and its public relay: https://github.com/getpaseo/paseo-relay
-- Paseo's Noise channel and record framing (`@getpaseo/relay`): https://github.com/getpaseo/paseo
+- iroh and iroh-relay: https://github.com/n0-computer/iroh
+- for 0.1, Paseo's relay software and its public relay: https://github.com/getpaseo/paseo-relay
+- for 0.1, Paseo's Noise channel and record framing (`@getpaseo/relay`): https://github.com/getpaseo/paseo
 - the security of a relay or reverse proxy you deploy yourself
 
 ## Security model in short
 
-The relay is untrusted: it forwards ciphertext and sees only IP addresses,
-timing, sizes and route ids. Noise NK authenticates the server to the client
-(the link pins its static key); an Ed25519 challenge-response authenticates the
-client device. The server only ever dials the target registered for a tunnel.
-See [docs/security-model.md](docs/security-model.md) for the details and known
+In voidwire 2 the relay is untrusted: it forwards encrypted QUIC packets and
+sees the server and client ids, both ends' IP addresses, timing, and the
+sizes of relayed packets. TLS 1.3 with raw public keys authenticates both
+ends. The client checks the server id from the link, and the server's
+`after_handshake` hook lets in only device keys it pinned and live enrollment
+keys. The server only ever dials the target registered for a tunnel. See
+[docs/security-model.md](docs/security-model.md) for the details and known
 limits.
+
+In 0.1 the relay forwards ciphertext and sees only IP addresses, timing, sizes
+and route ids. Noise NK authenticates the server to the client (the link pins
+its static key); an Ed25519 challenge-response authenticates the client
+device.
