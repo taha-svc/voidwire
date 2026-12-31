@@ -117,21 +117,8 @@ impl Link {
                     WireRelay::Url(url) => (url, DEFAULT_QUIC_PORT),
                     WireRelay::WithQuic { url, quic } => (url, quic),
                 };
-                let parsed: RelayUrl = url
-                    .parse()
-                    .map_err(|_| LinkError::Invalid(format!("relay {url} is not a URL")))?;
-                let allowed = match parsed.scheme() {
-                    "https" => true,
-                    "http" => parsed.host().is_some_and(is_local_host),
-                    _ => false,
-                };
-                if !allowed {
-                    return Err(LinkError::Invalid(format!(
-                        "relay {url} must be https:// (http:// only on loopback or private hosts)"
-                    )));
-                }
                 Ok(RelayEntry {
-                    url: parsed,
+                    url: relay_url(&url).map_err(LinkError::Invalid)?,
                     quic_port,
                 })
             })
@@ -152,6 +139,51 @@ impl Link {
             label: wire.label,
         })
     }
+}
+
+impl RelayEntry {
+    /// Parses a relay address a user typed: `https://host[:port]`, or `host[:port]` for
+    /// https; `http://` only on loopback or private hosts.
+    pub fn parse_address(input: &str) -> Result<RelayEntry, String> {
+        let input = input.trim();
+        let url = if input.contains("://") {
+            relay_url(input)?
+        } else {
+            relay_url(&format!("https://{input}"))?
+        };
+        // why: the relay answers at the root of its host, and a path, query or
+        // credentials would end up in every pairing link.
+        if &url[url::Position::BeforePath..] != "/"
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(format!(
+                "relay {input} must be just a host and port, like https://relay.example.com:443"
+            ));
+        }
+        Ok(RelayEntry {
+            url,
+            quic_port: DEFAULT_QUIC_PORT,
+        })
+    }
+}
+
+/// Parses a relay URL that is https, or http on a loopback or private host.
+fn relay_url(url: &str) -> Result<RelayUrl, String> {
+    let parsed: RelayUrl = url
+        .parse()
+        .map_err(|_| format!("relay {url} is not a URL"))?;
+    let allowed = match parsed.scheme() {
+        "https" => true,
+        "http" => parsed.host().is_some_and(is_local_host),
+        _ => false,
+    };
+    if !allowed {
+        return Err(format!(
+            "relay {url} must be https:// (http:// only on loopback or private hosts)"
+        ));
+    }
+    Ok(parsed)
 }
 
 /// Whether `name` matches `^[a-z0-9][a-z0-9_-]{0,62}$`, the tunnel-name rule from 0.1.
@@ -358,6 +390,49 @@ mod tests {
             json["relays"] = serde_json::json!([{ "url": url, "quic": 9000 }]);
             let err = parse_payload(&json).unwrap_err();
             assert!(err.to_string().contains(url), "{url}: {err}");
+        }
+    }
+
+    #[test]
+    fn typed_relay_address_is_https_unless_local_http() {
+        let good = [
+            ("relay.example.com", "https://relay.example.com/"),
+            (
+                " relay.example.com:8443 ",
+                "https://relay.example.com:8443/",
+            ),
+            (
+                "https://relay.example.com:443/",
+                "https://relay.example.com/",
+            ),
+            ("[::1]:3340", "https://[::1]:3340/"),
+            ("http://192.168.1.5:3340", "http://192.168.1.5:3340/"),
+            ("http://localhost:3340", "http://localhost:3340/"),
+        ];
+        for (input, url) in good {
+            let relay = RelayEntry::parse_address(input).unwrap_or_else(|e| panic!("{input}: {e}"));
+            assert_eq!(relay.url.as_str(), url);
+            assert_eq!(relay.quic_port, 7842);
+        }
+        let bad = [
+            (
+                "http://relay.example.com",
+                "http:// only on loopback or private hosts",
+            ),
+            ("wss://relay.example.com", "must be https://"),
+            ("https://relay.example.com/relay", "just a host and port"),
+            ("relay.example.com/relay", "just a host and port"),
+            (
+                "https://relay.example.com/?quic=9000",
+                "just a host and port",
+            ),
+            ("https://relay.example.com/#x", "just a host and port"),
+            ("https://user@relay.example.com", "just a host and port"),
+            ("relay.example.com:99999", "not a URL"),
+        ];
+        for (input, why) in bad {
+            let err = RelayEntry::parse_address(input).unwrap_err();
+            assert!(err.contains(why), "{input}: {err}");
         }
     }
 

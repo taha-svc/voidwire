@@ -4,6 +4,8 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
+pub mod relay_choice;
+
 #[derive(Parser)]
 #[command(
     name = "voidwire",
