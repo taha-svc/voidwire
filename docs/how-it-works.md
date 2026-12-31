@@ -6,7 +6,7 @@ the spike measurements.
 
 ## Endpoints and keys
 
-voidwire 2 runs on [iroh](https://iroh.computer). Every iroh endpoint has an
+voidwire 0.2 runs on [iroh](https://iroh.computer). Every iroh endpoint has an
 Ed25519 key, and its public key is its id. QUIC connections use TLS 1.3 with
 raw public keys, so the handshake fails unless each side holds the secret key
 for the id it claims. That is how both ends authenticate; there is no
@@ -121,7 +121,7 @@ sequenceDiagram
 
 Connection close codes: `0` done, `1` auth failed, `2` revoked, `3` protocol
 error, `4` server shutting down. Code `5`, moved, is reserved for key
-rotation, which voidwire 2.0 doesn't have yet.
+rotation, which voidwire 0.2 doesn't have yet.
 
 ## Data streams
 
@@ -229,7 +229,7 @@ mode 0700.
 | `logs/` | Service logs, with a launchd LaunchAgent only |
 
 A home that 0.1 used also holds `voidwire.sqlite` and `daemon-keypair.json`.
-voidwire 2 reads `voidwire.sqlite` only in `voidwire migrate`, and never
+voidwire 0.2 reads `voidwire.sqlite` only in `voidwire migrate`, and never
 changes either file.
 
 The client home (`--client-home`, `$VOIDWIRE_CLIENT_HOME` or

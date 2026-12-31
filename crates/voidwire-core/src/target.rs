@@ -65,7 +65,7 @@ pub fn validate_target(host: &str, port: u16) -> Result<(), TargetError> {
 mod tests {
     use super::*;
 
-    // From 0.1's test/unit.test.ts "target policy".
+    // From 0.1's test/unit.test.ts (tag v0.1.1) "target policy".
     #[test]
     fn allows_loopback_and_private_targets() {
         for (host, port) in [
@@ -97,7 +97,7 @@ mod tests {
         assert_eq!(validate_target("  ", 80), Err(TargetError::HostRequired));
     }
 
-    // From 0.1's test/target-policy.test.ts: metadata services inside the
+    // From 0.1's test/target-policy.test.ts (tag v0.1.1): metadata services inside the
     // otherwise allowed private ranges.
     #[test]
     fn refuses_cloud_metadata_addresses_in_every_spelling() {

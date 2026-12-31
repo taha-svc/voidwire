@@ -402,7 +402,7 @@ v2 uses iroh-relay, matching the iroh crate version.
 
 - **Ports.** 443/tcp for the relay over HTTPS and 7842/udp for QUIC address
   discovery. iroh-relay can get its own Let's Encrypt certificate
-  (`cert_mode = "LetsEncrypt"`), so `deploy/relay/` may not need Caddy. The
+  (`cert_mode = "LetsEncrypt"`), so `deploy/iroh-relay/` needs no Caddy. The
   metrics listener binds port 9090 on all interfaces by default. Set
   `metrics_bind_addr` to localhost, which also avoids 0.1's public
   `/metrics`.
@@ -459,7 +459,7 @@ The task breakdown is in
 3. **Tests**: unit tests for links, the store and enrollment. Integration
    tests that run an in-process relay (iroh's `test-utils`). The Docker NAT
    lab from the spike as an opt-in CI job, since it needs `NET_ADMIN`.
-4. **Relay**: replace `deploy/relay/` with iroh-relay, then rework the public
+4. **Relay**: `deploy/iroh-relay/` replaces 0.1's `deploy/relay/`; then rework the public
    relay limits around mostly-direct traffic.
 5. **Distribution**: static binaries for Linux and macOS, a Homebrew tap, a
    Docker image and the npm installer.

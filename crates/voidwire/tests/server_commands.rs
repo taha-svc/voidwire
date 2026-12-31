@@ -95,7 +95,7 @@ fn serve_while_a_server_runs_registers_or_updates_the_tunnel_and_exits() {
 #[test]
 fn bandwidth_takes_0_1_rates_and_status_shows_them_as_0_1_did() {
     let home = tempfile::tempdir().unwrap();
-    // Rates and formats from 0.1's test/poc-gaps.test.ts, plus spellings its
+    // Rates and formats from 0.1's test/poc-gaps.test.ts (tag v0.1.1), plus spellings its
     // parseRate allowed.
     let rates = [
         ("512k", "512k"),

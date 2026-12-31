@@ -1,6 +1,6 @@
 # Self-hosted iroh relay
 
-voidwire 2 connects peers over iroh. When two peers can't reach each other
+voidwire 0.2 connects peers over iroh. When two peers can't reach each other
 directly, their traffic goes through a relay that both can reach. This
 directory runs [iroh-relay](https://github.com/n0-computer/iroh) 1.7, the
 version of the iroh crate voidwire uses, from n0's image

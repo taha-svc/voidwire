@@ -3,7 +3,7 @@
 [![CI](https://github.com/taha-svc/voidwire/actions/workflows/ci.yml/badge.svg)](https://github.com/taha-svc/voidwire/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-> **Status: experimental.** voidwire 2 is a rewrite in Rust with a new
+> **Status: experimental.** voidwire 0.2 is a rewrite in Rust with a new
 > protocol. It has not had an independent security review. See
 > [SECURITY.md](SECURITY.md) to report a vulnerability.
 
@@ -12,7 +12,7 @@ End-to-end encrypted access to any TCP port behind NAT. One command, `voidwire`
 `voidwire connect <link>` wherever you want to reach it. The app's machine needs
 no open ports and no public DNS.
 
-voidwire 2 runs on [iroh](https://iroh.computer), which is QUIC with hole
+voidwire 0.2 runs on [iroh](https://iroh.computer), which is QUIC with hole
 punching. Both ends meet on a relay you run. When their NATs allow it, the
 connection moves to a direct UDP path and the tunnel's traffic stops crossing
 the relay. When they don't, it stays on the relay. The relay only ever sees
@@ -39,7 +39,7 @@ voidwire --help
 ```
 
 This needs a stable Rust toolchain. Static binaries for Linux and macOS, a
-Homebrew tap, a Docker image and an npm installer come with the 2.0 release.
+Homebrew tap, a Docker image and an npm installer come with the 0.2.0 release.
 
 ## Quick start
 
@@ -77,9 +77,9 @@ link for each other device with `voidwire link --name web --label laptop`.
 
 ## Coming from 0.1
 
-0.1 links and homes don't work with voidwire 2, and neither does the 0.1 relay.
+0.1 links and homes don't work with voidwire 0.2, and neither does the 0.1 relay.
 `voidwire connect` refuses `voidwire://v1` links. `voidwire migrate` copies a
-0.1 home's tunnels, targets and bandwidth caps into the v2 store. Devices don't
+0.1 home's tunnels, targets and bandwidth caps into the 0.2 store. Devices don't
 carry over: each one pairs again with a new link. See the
 [CLI reference](docs/cli.md#migrate).
 
@@ -103,9 +103,9 @@ issues privately, as described in [SECURITY.md](SECURITY.md).
 
 ## Credits
 
-voidwire 2 is built on [iroh](https://github.com/n0-computer/iroh) and
+voidwire 0.2 is built on [iroh](https://github.com/n0-computer/iroh) and
 iroh-relay by n0 (MIT or Apache-2.0). voidwire 0.1 was built on Paseo's relay
-crypto and mux (Apache-2.0); see `NOTICE`. voidwire 2 no longer uses Paseo code
+crypto and mux (Apache-2.0); see `NOTICE`. voidwire 0.2 no longer uses Paseo code
 or Paseo's relay. voidwire is an independent project, not affiliated with or
 endorsed by Paseo.
 

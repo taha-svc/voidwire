@@ -40,7 +40,7 @@ pub struct RelayEntry {
 pub enum LinkError {
     /// A 0.1 link; v2 can't use them.
     #[error(
-        "this is a voidwire 0.1 link: 0.1 links don't work with voidwire 2, ask the server for a new link"
+        "this is a voidwire 0.1 link: 0.1 links don't work with voidwire 0.2, ask the server for a new link"
     )]
     V1,
     /// A link version this build doesn't read.
@@ -546,7 +546,7 @@ mod tests {
         assert!(matches!(err, LinkError::V1));
         let message = err.to_string();
         assert!(
-            message.contains("0.1 links don't work with voidwire 2"),
+            message.contains("0.1 links don't work with voidwire 0.2"),
             "{message}"
         );
         assert!(message.contains("new link"), "{message}");

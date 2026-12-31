@@ -1,6 +1,6 @@
 # Security model
 
-voidwire 2 has not had an independent security review. To report a
+voidwire 0.2 has not had an independent security review. To report a
 vulnerability, see [SECURITY.md](../SECURITY.md). The full reasoning is in the
 [protocol v2 design](protocol-v2.md#paths-and-privacy).
 
@@ -22,7 +22,7 @@ vulnerability, see [SECURITY.md](../SECURITY.md). The full reasoning is in the
 
 ## Who learns what
 
-| Party | 0.1 | v2, direct allowed | v2, `--relay-only` |
+| Party | 0.1 | 0.2, direct allowed | 0.2, `--relay-only` |
 | --- | --- | --- | --- |
 | Relay | route id, both IPs, timing, ciphertext sizes | server and client ids, both IPs, timing, and sizes for relayed traffic only | as 0.1, plus the client id |
 | Client | nothing about the server's network | the server's public IP and LAN address (see [`--bind`](#relay-only-and---bind)) | nothing |
@@ -60,7 +60,7 @@ disk or network. That is also why a new device enrolls with a key the hook can
 recognize, instead of sending its code after the handshake.
 
 The fast rejection still wins a race that iroh doesn't promise. Treat the
-server id as private: a stranger who has it can try. voidwire 2.0 has no
+server id as private: a stranger who has it can try. voidwire 0.2 has no
 command to replace the server key, so a leaked id stays valid.
 `serve --relay-only` is the only setting that guarantees the server's IP stays
 private.

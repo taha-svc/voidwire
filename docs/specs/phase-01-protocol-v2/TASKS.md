@@ -315,9 +315,9 @@ Paths below are relative to the repo root. Core code lives in
   for the binary. Mark 0.1 deprecated on npm.
 - **Requirements:** R13. **Design:** Compatibility and migration.
 - **Acceptance:** A tag on the branch produces all artifacts. `npm i -g
-  voidwire` and `brew install` both give a working `voidwire --version`. The
-  TypeScript sources and `@getpaseo/*` dependencies are removed in the
-  release commit, and NOTICE is updated.
+  voidwire` and `brew install` both give a working `voidwire --version`, which
+  reports 0.2.0. (The TypeScript sources, `@getpaseo/*` dependencies and Node
+  CI were removed ahead of the release, and NOTICE updated.)
 - **Depends on:** T23, T24, T27, T28, T29, T30. **Estimate:** L. **Status:** todo
 
 ### T26. File the iroh upstream issue

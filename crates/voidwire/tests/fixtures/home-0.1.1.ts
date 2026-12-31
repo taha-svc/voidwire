@@ -1,6 +1,11 @@
 // Writes home-0.1.1/voidwire.sqlite with voidwire 0.1.1's own store code, for
-// crates/voidwire/tests/migrate.rs. From the repo root, after pnpm install:
-//   pnpm exec tsx crates/voidwire/tests/fixtures/home-0.1.1.ts
+// crates/voidwire/tests/migrate.rs. The 0.1 sources are gone from this branch,
+// so run it from a checkout of the v0.1.1 tag:
+//   git worktree add /tmp/voidwire-0.1.1 v0.1.1
+//   mkdir -p /tmp/voidwire-0.1.1/crates/voidwire/tests/fixtures
+//   cp crates/voidwire/tests/fixtures/home-0.1.1.ts /tmp/voidwire-0.1.1/crates/voidwire/tests/fixtures/
+//   cd /tmp/voidwire-0.1.1 && pnpm install && pnpm exec tsx crates/voidwire/tests/fixtures/home-0.1.1.ts
+// then copy home-0.1.1/voidwire.sqlite back here.
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

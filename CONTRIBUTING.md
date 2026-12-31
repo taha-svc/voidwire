@@ -4,10 +4,9 @@ Thanks for helping. Bug reports, fixes, docs and tests are all welcome. For a
 larger change (protocol, crypto, CLI shape), please open an issue first so we
 can agree on the approach.
 
-This branch holds voidwire 2, a rewrite in Rust on [iroh](https://iroh.computer).
-The design is in [docs/protocol-v2.md](docs/protocol-v2.md). The 0.1
-TypeScript code stays in the repo until the 2.0 release; its setup is at the
-[end of this file](#voidwire-01-typescript).
+This is voidwire 0.2, a rewrite in Rust on [iroh](https://iroh.computer). The
+design is in [docs/protocol-v2.md](docs/protocol-v2.md). The 0.1 TypeScript
+code is gone from this branch; it lives on at the `v0.1.0` and `v0.1.1` tags.
 
 ## Development setup
 
@@ -57,7 +56,7 @@ test:
 | `client.rs` | the pairing store (`pairings.json`, mode 0600, concurrent saves) and enrolling with a link |
 | `streams.rs` | TCP over QUIC streams: half-close, resets and their codes, bandwidth caps each way, and 200 parallel streams |
 | `listener.rs` | the client's local listener, a reconnect after a server restart, and 100 parallel connections |
-| `endpoint.rs` | the v2 transport settings, and the addresses `--relay-only` and `--bind primary` advertise |
+| `endpoint.rs` | the 0.2 transport settings, and the addresses `--relay-only` and `--bind primary` advertise |
 | `netchange.rs` | when a `--bind primary` endpoint rebuilds, and that the server id still works after a rebuild |
 | `revoke.rs` | a revoke from another handle closes the live device, and its reconnect is refused |
 | `home.rs` | the server key (two processes creating it end with one key; mode 0600), the error for a second lock holder, and taking over a stale lock from a dead process |
@@ -142,34 +141,3 @@ need a reason in the pull request.
 
 By contributing, you agree that your contributions are licensed under the
 Apache License 2.0, the same license as the project (see `LICENSE`).
-
-## voidwire 0.1 (TypeScript)
-
-The 0.1 code (`src/`, `test/`, `deploy/relay/`) stays in the repo until 2.0
-ships, and CI still runs its Node jobs. Everything in this section is for 0.1
-only.
-
-```sh
-corepack enable              # uses the pnpm version pinned in package.json
-pnpm install
-pnpm typecheck
-pnpm test
-pnpm build                   # dist/; or run from source: pnpm voidwire --help (or pnpm vw)
-```
-
-pnpm 11 itself needs Node.js 22.13 or newer; voidwire 0.1 runs on Node.js 20
-and newer, and CI tests both 20 and 22.
-
-- `pnpm test` runs the unit and local tests. They start an in-process relay
-  and never use the network outside your machine.
-- `pnpm test:e2e` runs the end-to-end suite against the Paseo relay image
-  pinned in `deploy/relay/docker-compose.yml` (needs Docker), which checks
-  compatibility with Paseo's relay software without using Paseo's service.
-  Without Docker it falls back to the in-process test relay.
-- `pnpm test:e2e:paseo` uses Paseo's public relay. It's a free service run for
-  Paseo clients; please don't run it routinely or in CI.
-- `VOIDWIRE_E2E_RELAY=wss://relay.example.com pnpm test:e2e` runs the same
-  suite against your own relay.
-
-For a 0.1 change, run `pnpm typecheck` and `pnpm test` before pushing. 0.1's
-crypto comes from `@noble` and Paseo's channel; don't add other primitives.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# NAT lab for voidwire 2: the spike's lab (spikes/iroh-tcp/lab) with the real
+# NAT lab for voidwire 0.2: the spike's lab (spikes/iroh-tcp/lab) with the real
 # voidwire binary and the iroh-relay image pinned in deploy/iroh-relay. Two
 # LANs, each behind its own NAT router, and a relay on a shared "wan" network
 # that stands in for the internet.

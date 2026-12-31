@@ -199,14 +199,14 @@ allowed, no port mapping. If `VOIDWIRE_RELAY_CA` is set, the unit sets it too.
 voidwire migrate [--from DIR]
 ```
 
-Copies the tunnels, targets and caps of a voidwire 0.1 home into the v2 store
+Copies the tunnels, targets and caps of a voidwire 0.1 home into the 0.2 store
 in `--home`. 0.1's `voidwire.sqlite` is opened read-only and left as it was.
-Tunnels with an invalid name or target are skipped. A tunnel already in the v2
+Tunnels with an invalid name or target are skipped. A tunnel already in the 0.2
 store under the same name stays as it is. Running it twice adds nothing.
 
 | Flag | Meaning |
 | --- | --- |
-| `--from DIR` | 0.1 home holding `voidwire.sqlite`. Default: the home itself, since 0.1 and v2 both default to `~/.voidwire` |
+| `--from DIR` | 0.1 home holding `voidwire.sqlite`. Default: the home itself, since 0.1 and 0.2 both default to `~/.voidwire` |
 
 Devices and unused codes don't carry over, because the server's key changes.
 Each device pairs again with a link from `voidwire link`. Relays don't carry

@@ -3,25 +3,16 @@ Copyright 2026 Taha Khan
 
 This project is licensed under the Apache License, Version 2.0 (see LICENSE).
 
-It builds on Paseo (https://github.com/getpaseo/paseo, Apache-2.0, Copyright
-(c) 2025-present Mohamed Boudra):
+voidwire 0.2 is built on iroh and iroh-relay (https://github.com/n0-computer/iroh,
+MIT OR Apache-2.0), used as published crates.
 
-- The Noise NK secure channel, protected record framing and rt-* route auth are
-  used unmodified from the published `@getpaseo/relay` package (v0.22.4).
-- The network-tunnel frame codec is used unmodified from the published
-  `@getpaseo/protocol` package (v0.22.4).
-- `src/server/tunnel-session.ts` and `src/client/tunnel-mux.ts` are adapted from
-  Paseo's network-tunnel session (`packages/server/src/server/network-tunnel/internal/tunnel-session.ts`)
-  and desktop browser-proxy mux (`packages/desktop/src/features/browser-proxy/internal/tunnel-mux.ts`),
-  with the server restricted to a fixed, registered target and the transport
-  replaced by our SecureChannel adapter.
-- `deploy/relay/` runs Paseo's open-source relay (https://github.com/getpaseo/paseo-relay,
-  Apache-2.0) from Paseo's published container image; the image is pulled, not
-  redistributed here.
+voidwire 0.1 (the v0.1.0 and v0.1.1 releases) built on Paseo
+(https://github.com/getpaseo/paseo, Apache-2.0, Copyright (c) 2025-present
+Mohamed Boudra): its Noise NK secure channel, record framing and rt-* route
+auth from `@getpaseo/relay` (v0.22.4), its network-tunnel frame codec from
+`@getpaseo/protocol` (v0.22.4), and a tunnel session and mux adapted from
+Paseo's network-tunnel code. 0.2 contains none of that code and doesn't use
+Paseo's relay; the credit stays for the 0.1 releases.
 
 voidwire is an independent project. It is not affiliated with, sponsored or
-endorsed by Paseo or its authors; "Paseo" is used here only to credit that work
-and to describe compatibility with Paseo's relay software and its public relay
-(relay.paseo.sh), which voidwire uses only when explicitly asked to.
-The protocol labels "paseo-relay-e2ee/1" and "paseo-relay-route/1" belong to
-Paseo's relay protocol and are kept as-is for that compatibility.
+endorsed by Paseo or its authors; "Paseo" is used here only to credit that work.

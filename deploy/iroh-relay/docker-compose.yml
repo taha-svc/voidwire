@@ -1,4 +1,4 @@
-# iroh relay for voidwire 2.
+# iroh relay for voidwire 0.2.
 #
 #   cp .env.example .env    # set RELAY_HOSTNAME and RELAY_CONTACT
 #   docker compose up -d

@@ -1,12 +1,12 @@
 # Relays
 
-voidwire 2 needs an [iroh-relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay)
+voidwire 0.2 needs an [iroh-relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay)
 that both ends can reach. Peers set up each connection through it, and their
 traffic stays on it when they can't go direct. It forwards encrypted QUIC
 packets and never sees tunnel contents or keys.
 
 There is no default relay, and voidwire doesn't use n0's public relays. 0.1's
-relays don't work with voidwire 2, since v2 speaks iroh's relay protocol.
+relays don't work with voidwire 0.2, since 0.2 speaks iroh's relay protocol.
 
 ## Choosing a relay
 
@@ -76,7 +76,7 @@ go direct.
 use the relay. iroh-relay can instead take an allowlist or denylist of endpoint
 ids, a shared bearer token, or an HTTP callback; see its
 [access control docs](https://github.com/n0-computer/iroh/tree/main/iroh-relay#access-control).
-voidwire 2.0 doesn't send a bearer token. An allowlist has to name every
+voidwire 0.2 doesn't send a bearer token. An allowlist has to name every
 endpoint that uses the relay, and each new pairing brings two client ids the
 list doesn't have yet: the link's enrollment key and the new pairing key.
 

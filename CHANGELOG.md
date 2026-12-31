@@ -5,9 +5,9 @@ All notable changes to voidwire are listed here. The format follows
 [Semantic Versioning](https://semver.org/) (0.x: minor versions may break
 things).
 
-## [Unreleased]: 2.0.0
+## [Unreleased]: 0.2.0
 
-voidwire 2 is a rewrite in Rust on a new protocol, built on
+voidwire 0.2 is a rewrite in Rust on a new protocol, built on
 [iroh](https://iroh.computer). It doesn't work with 0.1 links, homes or relays.
 The design is in [`docs/protocol-v2.md`](docs/protocol-v2.md). Static binaries,
 a Homebrew tap, a Docker image and an npm installer come with the release.
@@ -51,8 +51,8 @@ a Homebrew tap, a Docker image and an npm installer come with the release.
   tests.
 - Each local TCP connection is its own QUIC stream, and QUIC flow control
   replaces the mux, its windows and the send-buffer backpressure.
-- A changed bandwidth cap reaches the tunnel's open connections once the
-  tunnel's next connection starts, since they share one bucket.
+- A changed bandwidth cap reaches the tunnel's open connections within about
+  a second, without waiting for a new connection.
 - Server state is `store.sqlite` (SQLite in WAL mode) and `server.key` in the
   server home. The client home holds `pairings.json`, with one key per server
   and tunnel, instead of one `device.json`.
@@ -63,12 +63,15 @@ a Homebrew tap, a Docker image and an npm installer come with the release.
 ### Removed
 
 - Paseo's relay protocol and `rt-*` routes, with `rotate-route`. Key rotation
-  (`rotate-key` in the design) isn't in 2.0.
+  (`rotate-key` in the design) isn't in 0.2.0.
 - `connect --channels`: QUIC streams replace relay channels.
-- `--relay paseo`. voidwire 2 doesn't use Paseo code or Paseo's relay.
+- `--relay paseo`. voidwire 0.2 doesn't use Paseo code or Paseo's relay.
 - `service --print`: `service` prints unless given `--install`.
 - The TypeScript library (`voidwire/client`, `openTunnelWire`, `listen`) and
   `docs/library.md`.
+- The 0.1 TypeScript sources and tests, the Node build and its CI jobs,
+  `deploy/relay/` (Paseo's relay behind Caddy) and the 0.1 daemon
+  `Dockerfile`. They remain at the `v0.1.0` and `v0.1.1` tags.
 
 ### Upgrading from 0.1
 

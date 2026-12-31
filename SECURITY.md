@@ -8,8 +8,8 @@ are public.
 
 | Version | Supported |
 | --- | --- |
-| 2.x (unreleased, built from this branch) | Yes |
-| 0.1.x | Yes, until 2.0 ships |
+| 0.2.x (unreleased, built from this branch) | Yes |
+| 0.1.x | Yes, until 0.2.0 ships |
 
 Fixes for 0.1 go into the latest 0.1 release. There are no long-term support
 branches.
@@ -26,7 +26,7 @@ expect an acknowledgement within a few days.
 
 ## Scope
 
-In scope for voidwire 2:
+In scope for voidwire 0.2:
 
 - enrollment: link codes, the enrollment keys derived from them, and `enroll`
   signatures
@@ -54,7 +54,7 @@ Out of scope here, please report upstream:
 
 ## Security model in short
 
-In voidwire 2 the relay is untrusted: it forwards encrypted QUIC packets and
+In voidwire 0.2 the relay is untrusted: it forwards encrypted QUIC packets and
 sees the server and client ids, both ends' IP addresses, timing, and the
 sizes of relayed packets. TLS 1.3 with raw public keys authenticates both
 ends. The client checks the server id from the link, and the server's
