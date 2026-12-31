@@ -1,30 +1,21 @@
 version: 2
 updates:
-  - package-ecosystem: npm
+  - package-ecosystem: cargo
     directory: /
     schedule:
       interval: weekly
     groups:
-      paseo:
-        patterns: ["@getpaseo/*"]
-      noble:
-        patterns: ["@noble/*"]
-      dev-dependencies:
-        dependency-type: development
+      iroh:
+        patterns: ["iroh", "iroh-*", "netwatch", "n0-*"]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
 
-  # The relay and Caddy images pinned in deploy/relay/docker-compose.yml.
-  # The e2e suite runs against the same pinned relay image.
+  # The iroh-relay image pinned in deploy/iroh-relay/docker-compose.yml.
+  # lab/lab.sh reads the same pin.
   - package-ecosystem: docker-compose
-    directory: /deploy/relay
-    schedule:
-      interval: weekly
-
-  - package-ecosystem: docker
-    directory: /
+    directory: /deploy/iroh-relay
     schedule:
       interval: weekly

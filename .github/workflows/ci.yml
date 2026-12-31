@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "phase/**"]
     tags: ["v*"]
   pull_request:
 
@@ -10,40 +10,30 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: test (Node ${{ matrix.node }})
-    runs-on: ubuntu-latest
+  rust:
+    name: rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        node: [20, 22]
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
-      # pnpm 11 needs Node >= 22.13; the standalone build brings its own Node,
-      # so the tests still run on the matrix version.
-      - uses: pnpm/action-setup@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          standalone: true
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ matrix.node }}
-      - run: node --version
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm test
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
 
-  e2e:
-    name: e2e (pinned paseo-relay image)
+  installers:
+    name: installers (npm shim, Homebrew formula)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          standalone: true
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: pnpm install --frozen-lockfile
-      # The suite starts the relay image pinned in deploy/relay/docker-compose.yml.
-      # It never uses Paseo's public relay.
-      - run: pnpm test:e2e
+      - run: node --test npm/test/voidwire.test.mjs
+      - run: bash scripts/homebrew-formula.test.sh

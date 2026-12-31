@@ -1,0 +1,45 @@
+[package]
+name = "voidwire"
+description = "End-to-end encrypted TCP tunnels, direct when NATs allow, through a relay you choose"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "voidwire_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "voidwire"
+path = "src/main.rs"
+
+[[bin]]
+name = "vw"
+path = "src/bin/vw.rs"
+
+[dependencies]
+voidwire-core.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+# relay_ca: VOIDWIRE_RELAY_CA's PEM roots for the relay's certificate.
+iroh-relay.workspace = true
+rustls-pki-types.workspace = true
+# service: unit names hash the home as 0.1 did.
+sha2.workspace = true
+rusqlite.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+assert_cmd.workspace = true
+# relay_ca: the test relay's certificate as PEM.
+base64.workspace = true
+# server: an in-process relay for the serve tests; test-utils: its
+# self-signed certificate for the relay_ca tests.
+iroh-relay = { workspace = true, features = ["server", "test-utils"] }
+predicates.workspace = true
+tempfile.workspace = true

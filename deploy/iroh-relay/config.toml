@@ -1,0 +1,35 @@
+# iroh-relay 1.7 configuration for a voidwire relay.
+#
+# The @RELAY_*@ values are filled in from .env when the container starts (see
+# docker-compose.yml). Everything else is edited here. To apply changes:
+# docker compose up -d --force-recreate.
+#
+# Listeners, all iroh-relay defaults: HTTP on [::]:80 (captive portal check),
+# HTTPS on [::]:443 (the relay), QUIC on [::]:7842 (address discovery).
+
+# Lets clients learn their public address over QUIC (UDP 7842), which helps
+# hole punching.
+enable_quic_addr_discovery = true
+
+# Prometheus metrics. The default binds 9090 on all interfaces; keep it on the
+# container's loopback so it is never reachable from outside.
+metrics_bind_addr = "127.0.0.1:9090"
+
+# A public relay lets every endpoint connect. See README.md for private relays.
+access = "everyone"
+
+[tls]
+# LetsEncrypt: the relay gets and renews its own certificate for hostname
+# through a TLS-ALPN-01 challenge on 443, caching it in cert_dir.
+# Manual: read cert_dir/default.crt and cert_dir/default.key (PEM).
+cert_mode = "@RELAY_CERT_MODE@"
+hostname = "@RELAY_HOSTNAME@"
+contact = "@RELAY_CONTACT@"
+cert_dir = "/certs"
+
+# Per client connection cap on the bytes the relay reads from it, a token
+# bucket. 1250000 bytes/s is 10 Mbit/s each way, since both peers' uploads are
+# capped. Remove this section for no limit.
+[limits.client.rx]
+bytes_per_second = 1250000
+max_burst_bytes = 1250000

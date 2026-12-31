@@ -1,0 +1,126 @@
+//! Tests for `voidwire_core::server` applying a changed cap to a tunnel's live
+//! connections, against an in-process relay and a local target.
+
+use std::time::Duration;
+
+use iroh::endpoint::RecvStream;
+use iroh::{EndpointAddr, SecretKey, test_utils::run_relay_server, tls::CaTlsConfig};
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpListener;
+use tokio::time::{Instant, timeout, timeout_at};
+use voidwire_core::control::{ControlMessage, read_frame, write_frame};
+use voidwire_core::endpoint::{ALPN, BindMode, EndpointOptions, builder};
+use voidwire_core::server::{Server, ServerOptions, store_path};
+use voidwire_core::store::{Store, Tunnel};
+use voidwire_core::streams::open_tcp_stream;
+
+const KIB: usize = 1024;
+const MIB: usize = 1024 * KIB;
+
+/// Fails the test instead of hanging when `fut` takes over 5 s.
+async fn within<T>(what: &str, fut: impl Future<Output = T>) -> T {
+    timeout(Duration::from_secs(5), fut)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: no result within 5 s"))
+}
+
+/// Reads from `recv` for `time` and returns the bytes read.
+async fn bytes_in(recv: &mut RecvStream, time: Duration) -> usize {
+    let end = Instant::now() + time;
+    let mut buf = vec![0; 64 * KIB];
+    let mut read = 0;
+    while let Ok(n) = timeout_at(end, recv.read(&mut buf)).await {
+        read += n.unwrap().expect("the target floods until the test ends");
+    }
+    read
+}
+
+#[tokio::test]
+async fn cap_changed_by_another_handle_applies_to_a_live_stream_within_2_s() {
+    const OLD_CAP: usize = 64 * KIB;
+    const NEW_CAP: usize = MIB;
+    // A target that floods each connection with zeros.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            tokio::spawn(async move { while tcp.write_all(&[0; 16 * KIB]).await.is_ok() {} });
+        }
+    });
+    let (relays, relay_url, _relay) = run_relay_server().await.unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut cli = Store::open(&store_path(home.path())).unwrap();
+    let mut tunnel = Tunnel {
+        name: "t".into(),
+        target_host: "127.0.0.1".into(),
+        target_port,
+        bandwidth: Some(OLD_CAP as u64),
+    };
+    cli.add_tunnel(&tunnel).unwrap();
+    // why: pins the device straight in the store; enrollment has its own tests.
+    let device = SecretKey::generate();
+    let enrollment = SecretKey::generate().public();
+    cli.add_enrollment("t", &enrollment, i64::MAX, None)
+        .unwrap();
+    cli.consume_enrollment("t", &enrollment, &device.public())
+        .unwrap();
+    let options = ServerOptions {
+        bind: BindMode::All,
+        // why: the in-process relay has a self-signed certificate.
+        ca_tls_config: Some(CaTlsConfig::insecure_skip_verify()),
+        ..ServerOptions::new(home.path().into(), relays.clone())
+    };
+    let server = Server::spawn(options).await.unwrap();
+    within("server online", server.endpoint().online()).await;
+    let client = builder(EndpointOptions {
+        relays,
+        secret_key: device,
+        alpns: vec![],
+        relay_only: false,
+        bind: BindMode::All,
+        portmap: false,
+        ca_tls_config: Some(CaTlsConfig::insecure_skip_verify()),
+    })
+    .await
+    .unwrap()
+    .bind()
+    .await
+    .unwrap();
+    within("client online", client.online()).await;
+    let addr = EndpointAddr::new(server.endpoint().id()).with_relay_url(relay_url);
+    let conn = within("connect", client.connect(addr, ALPN)).await.unwrap();
+    let (mut control, mut control_recv) =
+        within("open control stream", conn.open_bi()).await.unwrap();
+    let hello = ControlMessage::Hello {
+        v: 2,
+        tunnel: "t".into(),
+    };
+    write_frame(&mut control, &hello).await.unwrap();
+    let ready = within("ready", read_frame(&mut control_recv))
+        .await
+        .unwrap();
+    assert!(matches!(ready, ControlMessage::Ready { .. }), "{ready:?}");
+    let (_send, mut recv) = within("open data stream", open_tcp_stream(&conn))
+        .await
+        .unwrap();
+
+    // why: the first second's tokens pass at once, then one more second's.
+    let before = bytes_in(&mut recv, Duration::from_secs(1)).await;
+    assert!(
+        before <= 3 * OLD_CAP,
+        "{before} bytes in 1 s before the change"
+    );
+
+    // `serve --port N --name t --bandwidth 1m` in another process: its own handle.
+    tunnel.bandwidth = Some(NEW_CAP as u64);
+    cli.update_tunnel(&tunnel).unwrap();
+
+    // why: the old cap passes at most 2 s of its rate plus a chunk; the new
+    // one, applied within 2 s, at most 2 s of its rate plus a chunk.
+    let after = bytes_in(&mut recv, Duration::from_secs(2)).await;
+    assert!(
+        (NEW_CAP / 2..=2 * NEW_CAP + 4 * OLD_CAP).contains(&after),
+        "{after} bytes in the 2 s after the change"
+    );
+    assert_eq!(conn.close_reason(), None);
+}
