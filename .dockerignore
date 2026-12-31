@@ -1,0 +1,3 @@
+# The image takes only the binaries release.yml lays out (see Dockerfile).
+*
+!target/image/

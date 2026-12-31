@@ -1,0 +1,182 @@
+name: Release
+
+# A v<version> tag on main: static Linux binaries (musl) and the macOS
+# binaries, the GitHub release with their tarballs, SHA256SUMS, the Homebrew
+# formula and the npm tarball, and the image on GHCR. npm publishing and the
+# tap push are done by hand (see CONTRIBUTING.md).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          workspace=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "voidwire") | .version')
+          if [ "$version" != "$workspace" ]; then
+            echo "::error::tag $GITHUB_REF_NAME doesn't match the workspace version $workspace in Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build (${{ matrix.targets }})
+    needs: version
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            targets: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            targets: aarch64-unknown-linux-musl
+          - os: macos-latest
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - name: Build and package
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          TARGETS: ${{ matrix.targets }}
+          # macOS tar: no ._ AppleDouble files in the tarballs.
+          COPYFILE_DISABLE: "1"
+        run: |
+          for target in ${TARGETS//,/ }; do
+            if [[ $target == *-linux-musl ]]; then
+              # musl-tools has musl-gcc but no <arch>-linux-musl-gcc, the name
+              # cc-rs looks for when it builds ring and the bundled SQLite.
+              export "CC_${target//-/_}=musl-gcc"
+            fi
+            cargo build --release --locked -p voidwire --target "$target"
+            bin="target/$target/release"
+            if [[ $target == *-linux-musl ]]; then
+              info=$(file -b "$bin/voidwire")
+              echo "$info"
+              [[ $info == *"statically linked"* || $info == *"static-pie linked"* ]]
+            fi
+            # The x86_64 macOS binary can't run on the arm64 runner.
+            if [[ $target != x86_64-apple-darwin ]]; then
+              out=$("$bin/voidwire" --version)
+              echo "$out"
+              [ "$out" = "voidwire $VERSION" ]
+            fi
+            dir="voidwire-$VERSION-$target"
+            mkdir -p "dist/$dir"
+            cp "$bin/voidwire" "$bin/vw" LICENSE NOTICE README.md "dist/$dir/"
+            tar -C dist -czf "dist/$dir.tar.gz" "$dir"
+            tar -tzvf "dist/$dir.tar.gz"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarballs-${{ matrix.os }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tarballs-*
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS
+        working-directory: dist
+        run: |
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+            aarch64-apple-darwin x86_64-apple-darwin; do
+            sha256sum "voidwire-$VERSION-$target.tar.gz"
+          done > SHA256SUMS
+          cat SHA256SUMS
+      - name: Homebrew formula
+        run: bash scripts/homebrew-formula.sh "$VERSION" dist/SHA256SUMS > dist/voidwire.rb
+      - name: npm tarball
+        run: |
+          node npm/prepare.mjs "$VERSION" dist/SHA256SUMS
+          npm pack ./npm --pack-destination dist
+          test -f "dist/voidwire-$VERSION.tgz"
+      - name: Release notes
+        run: |
+          # The CHANGELOG section whose heading has [<version>] or ends in
+          # " <version>", up to the next ## heading.
+          awk -v v="$VERSION" '
+            /^## / {
+              if (found) exit
+              found = index($0, "[" v "]") > 0 || substr($0, length($0) - length(v)) == " " v
+              next
+            }
+            found
+          ' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || echo "voidwire $VERSION" > notes.md
+      - name: GitHub release
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "voidwire $VERSION" --notes-file notes.md \
+            dist/voidwire-"$VERSION"-*.tar.gz dist/SHA256SUMS dist/voidwire.rb \
+            "dist/voidwire-$VERSION.tgz"
+
+  image:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      IMAGE: ghcr.io/taha-svc/voidwire
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tarballs-ubuntu-*
+          path: dist
+          merge-multiple: true
+      - name: Binaries by TARGETARCH
+        run: |
+          for pair in amd64:x86_64-unknown-linux-musl arm64:aarch64-unknown-linux-musl; do
+            arch=${pair%%:*} target=${pair#*:}
+            mkdir -p "target/image/$arch"
+            tar -xzf "dist/voidwire-$VERSION-$target.tar.gz" -C "target/image/$arch" \
+              --strip-components=1 "voidwire-$VERSION-$target/voidwire"
+          done
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build and push
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            -t "$IMAGE:$VERSION" -t "$IMAGE:latest" --push .
