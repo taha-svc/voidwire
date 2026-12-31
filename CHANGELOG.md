@@ -7,6 +7,44 @@ things).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-31
+
+Security fixes from a review of 0.2.1. None lets a stranger in: strangers are
+still refused at the handshake. They harden the server against a hostile
+paired device, the client and service files against local tricks, and the
+release pipeline.
+
+### Security
+
+- A paired device could exhaust the server's memory or file descriptors and
+  take down every tunnel. The connection receive window is now capped at
+  16 MiB (it was unlimited), a key keeps at most 4 ready connections (a fifth
+  closes the oldest), and a tunnel has at most 256 target connections at once.
+- A data stream that never sends its first byte, or a target that never
+  answers the dial, no longer holds a stream: both time out after 10 s.
+- Changing a tunnel's target with `serve --port` now reaches devices that are
+  already connected, from their next connection on.
+- A `localhost` target is dialed as 127.0.0.1 and ::1 directly, without the
+  system resolver.
+- The IPv6 metadata services of Google Cloud (`fd20:ce::254`) and Oracle Cloud
+  (`fd00:c1::a9fe:a9fe`) are refused as targets, like AWS's.
+- An old link with a swapped relay could redirect a working pairing to another
+  relay. A link's relays are now saved only after the server answered through
+  them.
+- `voidwire service` escapes `%` and `$` in the systemd unit and refuses paths
+  with control characters, which could inject unit directives.
+- `pairings.json` is written through a new temporary file, so a symlink
+  planted in the client home isn't followed.
+- `connect -` and `probe -` read the link from stdin, so other users on a
+  shared machine can't read it from the process list.
+- The npm installer extracts the binary with `--no-same-owner`, and the
+  release tarballs record root as owner. A `sudo npm install -g` left the
+  files owned by the CI runner's uid before.
+- Releases run only from `main`, in a `release` environment that holds the
+  Homebrew deploy key and that npm's trusted publishing is tied to. The
+  compiler comes from rustup instead of a third-party action, and the image's
+  base is pinned by digest.
+
 ## [0.2.1] - 2026-12-31
 
 No changes to the `voidwire` binary or protocol. This release moves
@@ -144,7 +182,8 @@ First public release.
 - One server per home, SQLite state with locked read-modify-write updates,
   systemd and launchd service files, and a Docker image.
 
-[Unreleased]: https://github.com/taha-svc/voidwire/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/taha-svc/voidwire/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/taha-svc/voidwire/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/taha-svc/voidwire/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/taha-svc/voidwire/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/taha-svc/voidwire/compare/v0.1.0...v0.1.1
