@@ -246,7 +246,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Requirements:** R7, R10. **Design:** Implementation plan.
 - **Acceptance:** CLI tests for each command. `probe` reports `direct` within
   2 s against a local server.
-- **Depends on:** T15, T17, T18 (both add commands to the CLI). **Estimate:** M. **Status:** todo
+- **Depends on:** T15, T17, T18 (both add commands to the CLI). **Estimate:** M. **Status:** done
 
 ### T20. Generate service files
 
@@ -255,7 +255,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Requirements:** R10. **Design:** Implementation plan.
 - **Acceptance:** Snapshot tests of both files. Activation commands are
   printed, never run.
-- **Depends on:** T18. **Estimate:** S. **Status:** todo
+- **Depends on:** T18. **Estimate:** S. **Status:** done
 
 ### T21. Import 0.1 homes
 
@@ -266,7 +266,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Acceptance:** A fixture database written by 0.1.1 imports correctly. The
   command prints that every device must pair again. Running it twice doesn't
   duplicate tunnels.
-- **Depends on:** T4, T18. **Estimate:** S. **Status:** todo
+- **Depends on:** T4, T18. **Estimate:** S. **Status:** done
 
 ## Relay, tests, docs and release
 
@@ -385,7 +385,7 @@ Paths below are relative to the repo root. Core code lives in
 | After **T12, T14** | `T15` (`listener.rs`) |
 | After **T13, T17** | `T18` (`crates/voidwire/src/cmd/server.rs`) |
 | After **T15, T18** | `T19` (`crates/voidwire/src/cmd/client.rs`) |
-| After **T18** | `T20` (`cmd/service.rs`) ∥ `T21` (`cmd/migrate.rs`); both add one command to the CLI's command list, a one-line merge |
+| After **T18** | `T20` (`service.rs`) ∥ `T21` (`migrate.rs`); both add one command to the CLI's command list, a one-line merge |
 | After **T18, T19, T22** | `T23` (`crates/voidwire/tests/`, `.github/workflows/nat-lab.yml`) ∥ `T24` (`README.md`, `docs/`) |
 | After **T23, T24** | `T25` (`.github/workflows/release.yml`, `package.json`, `Formula/`) |
 
