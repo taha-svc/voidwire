@@ -3960,6 +3960,7 @@ dependencies = [
  "clap",
  "iroh-relay",
  "predicates",
+ "rusqlite",
  "sha2",
  "tempfile",
  "tokio",

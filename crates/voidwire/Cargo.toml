@@ -25,6 +25,7 @@ clap.workspace = true
 anyhow.workspace = true
 # service: unit names hash the home as 0.1 did.
 sha2.workspace = true
+rusqlite.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

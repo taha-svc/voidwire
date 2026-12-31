@@ -9,6 +9,7 @@ use voidwire_core::home::default_home;
 use voidwire_core::pairings::default_client_home;
 
 mod client_commands;
+mod migrate;
 pub mod relay_choice;
 mod server_commands;
 pub mod service;
@@ -75,6 +76,12 @@ enum Commands {
     /// Print the home's systemd user unit or launchd LaunchAgent for serve;
     /// --install writes it
     Service(service::ServiceArgs),
+    /// Import a 0.1 home's tunnels, targets and caps; devices pair again
+    Migrate {
+        /// 0.1 home holding voidwire.sqlite [default: the home]
+        #[arg(long, value_name = "DIR")]
+        from: Option<PathBuf>,
+    },
 }
 
 /// Entry point shared by the `voidwire` and `vw` binaries.
@@ -111,5 +118,6 @@ async fn dispatch(home: &Path, client_home: &Path, command: Commands) -> anyhow:
         Commands::Probe { target } => client_commands::probe(client_home, &target).await,
         Commands::Whoami => client_commands::whoami(client_home),
         Commands::Service(args) => service::service(home, args),
+        Commands::Migrate { from } => migrate::migrate(home, from.as_deref().unwrap_or(home)),
     }
 }
