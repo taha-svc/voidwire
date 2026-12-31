@@ -7,7 +7,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use clap::Args;
+use clap::{Args, ValueEnum};
 use sha2::{Digest, Sha256};
 use voidwire_core::home::default_home;
 use voidwire_core::server::store_path;
@@ -15,7 +15,7 @@ use voidwire_core::store::{Store, Tunnel};
 
 use crate::relay_ca::{RELAY_CA_ENV, relay_ca_path, relay_ca_tls_config};
 use crate::relay_choice::choose_relays;
-use crate::server_commands::{register, registration};
+use crate::server_commands::{Bind, register, registration};
 
 /// `service`'s flags.
 #[derive(Args)]
@@ -36,6 +36,16 @@ pub struct ServiceArgs {
     /// [default: $VOIDWIRE_RELAY, else the saved relays]
     #[arg(long, value_name = "URL")]
     relay: Vec<String>,
+    /// Reach devices only through the relay, so none learns this host's IP
+    #[arg(long)]
+    relay_only: bool,
+    /// Local addresses offered to devices: every interface, or only the
+    /// default-route one [default: primary]
+    #[arg(long, value_enum)]
+    bind: Option<Bind>,
+    /// Ask the router for a port mapping (UPnP, PCP, NAT-PMP)
+    #[arg(long)]
+    portmap: bool,
     /// A systemd user unit [default on Linux]
     #[arg(long, conflicts_with = "launchd")]
     systemd: bool,
@@ -70,6 +80,17 @@ pub fn service(home: &Path, args: ServiceArgs) -> anyhow::Result<()> {
     relay_ca_tls_config()?;
     let relay_ca = relay_ca_path().map(std::path::absolute).transpose()?;
     let relay_ca = relay_ca.as_deref();
+    let bind = args.bind.and_then(|b| b.to_possible_value());
+    let mut serve_flags = vec![];
+    if args.relay_only {
+        serve_flags.push("--relay-only");
+    }
+    if let Some(bind) = &bind {
+        serve_flags.extend(["--bind", bind.get_name()]);
+    }
+    if args.portmap {
+        serve_flags.push("--portmap");
+    }
     let launchd = args.launchd || (!args.systemd && cfg!(target_os = "macos"));
     let exe = std::env::current_exe()?.canonicalize()?;
     let name = service_name(&home);
@@ -77,12 +98,14 @@ pub fn service(home: &Path, args: ServiceArgs) -> anyhow::Result<()> {
     let (kind, path, content) = if launchd {
         let agents = user_home.join("Library/LaunchAgents");
         let path = agents.join(format!("dev.voidwire.{name}.plist"));
-        ("launchd", path, render_launchd_plist(&home, &exe, relay_ca))
+        let plist = render_launchd_plist(&home, &exe, relay_ca, &serve_flags);
+        ("launchd", path, plist)
     } else {
         let config = std::env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty());
         let config = config.map_or_else(|| user_home.join(".config"), PathBuf::from);
         let path = config.join(format!("systemd/user/voidwire-{name}.service"));
-        ("systemd", path, render_systemd_unit(&home, &exe, relay_ca))
+        let unit = render_systemd_unit(&home, &exe, relay_ca, &serve_flags);
+        ("systemd", path, unit)
     };
     let target = |t: &Tunnel| format!("\"{}\" -> {}:{}", t.name, t.target_host, t.target_port);
     if !args.install {
@@ -141,13 +164,22 @@ fn service_name(home: &Path) -> String {
     format!("server-{hex}")
 }
 
-/// The systemd user unit that runs `<exe> serve --home <home>` and restarts it,
-/// with `VOIDWIRE_RELAY_CA=<relay_ca>` if given.
-pub fn render_systemd_unit(home: &Path, exe: &Path, relay_ca: Option<&Path>) -> String {
+/// The systemd user unit that runs `<exe> serve --home <home> <serve_flags>`
+/// and restarts it, with `VOIDWIRE_RELAY_CA=<relay_ca>` if given.
+pub fn render_systemd_unit(
+    home: &Path,
+    exe: &Path,
+    relay_ca: Option<&Path>,
+    serve_flags: &[&str],
+) -> String {
     let name = service_name(home);
     let home = home.display().to_string();
     let exe = exe.display().to_string();
-    let exec = [exe.as_str(), "serve", "--home", &home].map(quote_exec);
+    let exec = [exe.as_str(), "serve", "--home", &home].into_iter();
+    let exec: Vec<_> = exec
+        .chain(serve_flags.iter().copied())
+        .map(quote_exec)
+        .collect();
     let exec = exec.join(" ");
     let env = quote_exec(&format!("VOIDWIRE_HOME={home}"));
     let ca = relay_ca.map(|ca| format!("{RELAY_CA_ENV}={}", ca.display()));
@@ -181,10 +213,15 @@ WantedBy=default.target
     )
 }
 
-/// The launchd LaunchAgent that runs `<exe> serve --home <home>`, keeps it
-/// alive and logs to `<home>/logs`, with `VOIDWIRE_RELAY_CA=<relay_ca>` if
-/// given.
-pub fn render_launchd_plist(home: &Path, exe: &Path, relay_ca: Option<&Path>) -> String {
+/// The launchd LaunchAgent that runs `<exe> serve --home <home> <serve_flags>`,
+/// keeps it alive and logs to `<home>/logs`, with `VOIDWIRE_RELAY_CA=<relay_ca>`
+/// if given.
+pub fn render_launchd_plist(
+    home: &Path,
+    exe: &Path,
+    relay_ca: Option<&Path>,
+    serve_flags: &[&str],
+) -> String {
     let name = service_name(home);
     let logs = home.join("logs");
     let out = xml_escape(&logs.join(format!("{name}.out.log")).display().to_string());
@@ -195,6 +232,10 @@ pub fn render_launchd_plist(home: &Path, exe: &Path, relay_ca: Option<&Path>) ->
     let ca = ca.map_or_else(String::new, |ca| {
         format!("      <key>{RELAY_CA_ENV}</key>\n      <string>{ca}</string>\n")
     });
+    let flags: String = serve_flags
+        .iter()
+        .map(|flag| format!("      <string>{}</string>\n", xml_escape(flag)))
+        .collect();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -208,7 +249,7 @@ pub fn render_launchd_plist(home: &Path, exe: &Path, relay_ca: Option<&Path>) ->
       <string>serve</string>
       <string>--home</string>
       <string>{home}</string>
-    </array>
+{flags}    </array>
     <key>EnvironmentVariables</key>
     <dict>
       <key>VOIDWIRE_HOME</key>
