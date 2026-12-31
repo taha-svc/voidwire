@@ -341,7 +341,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Acceptance:** A revoked device pairs again from the same client home with
   a new link. A link with a different relay list updates the saved pairing.
   An old, used link with a working pairing still connects without enrolling.
-- **Depends on:** T19. **Estimate:** S. **Status:** todo
+- **Depends on:** T19. **Estimate:** S. **Status:** done
 
 ### T28. Apply changed caps to live tunnels
 
@@ -350,7 +350,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Requirements:** R6. **Design:** Bandwidth caps.
 - **Acceptance:** `serve --port N --name T --bandwidth R` while a tunnel is
   busy changes its rate within 2 s, with no new connection.
-- **Depends on:** T12. **Estimate:** S. **Status:** todo
+- **Depends on:** T12. **Estimate:** S. **Status:** done
 
 ### T29. Pass serve's privacy flags through `service`
 
@@ -359,7 +359,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Requirements:** R8, R10. **Design:** Paths and privacy.
 - **Acceptance:** Snapshot tests show the flags in both unit formats, and
   nothing when they're not given.
-- **Depends on:** T20. **Estimate:** S. **Status:** todo
+- **Depends on:** T20. **Estimate:** S. **Status:** done
 
 ### T30. Update CONTRIBUTING and SECURITY for v2
 
@@ -368,7 +368,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Requirements:** R13. **Design:** Implementation plan.
 - **Acceptance:** No 0.1-only instructions remain, except where marked as
   0.1. Unslop scanners pass.
-- **Depends on:** T24. **Estimate:** S. **Status:** todo
+- **Depends on:** T24. **Estimate:** S. **Status:** done
 
 ## Not in this phase
 
@@ -408,7 +408,7 @@ Paths below are relative to the repo root. Core code lives in
 | T22 | T1 | T23, T24 | M | infra |
 | T23 | T19, T22 | T25 | M | e2e |
 | T24 | T18, T19, T22 | T25 | M | docs |
-| T25 | T23, T24 | none | L | infra |
+| T25 | T23, T24, T27-T30 | none | L | infra |
 | T26 | none | none | S | docs |
 | T27 | T19 | none | S | client |
 | T28 | T12 | none | S | server |
