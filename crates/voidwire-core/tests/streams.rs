@@ -60,6 +60,15 @@ struct Harness {
 
 impl Harness {
     async fn start(target_port: u16, bandwidth: Option<u64>) -> Self {
+        Self::start_with(target_port, bandwidth, |_| {}).await
+    }
+
+    /// Starts with `tweak` applied to the server options.
+    async fn start_with(
+        target_port: u16,
+        bandwidth: Option<u64>,
+        tweak: impl FnOnce(&mut ServerOptions),
+    ) -> Self {
         let (relays, relay_url, relay) = run_relay_server().await.unwrap();
         let home = tempfile::tempdir().unwrap();
         let mut store = Store::open(&store_path(home.path())).unwrap();
@@ -80,12 +89,13 @@ impl Harness {
             .consume_enrollment("t", &enrollment, &device.public())
             .unwrap();
 
-        let options = ServerOptions {
+        let mut options = ServerOptions {
             bind: BindMode::All,
             // why: the in-process relay has a self-signed certificate.
             ca_tls_config: Some(CaTlsConfig::insecure_skip_verify()),
             ..ServerOptions::new(home.path().into(), relays.clone())
         };
+        tweak(&mut options);
         let server = Server::spawn(options).await.unwrap();
         within("server online", server.endpoint().online()).await;
 
@@ -295,6 +305,59 @@ async fn unknown_stream_kind_resets_the_stream_with_code_4() {
 
     // why: literal from the design: code 4 is "unknown stream kind".
     assert_eq!(reset_code(&mut recv).await, 4);
+}
+
+#[tokio::test]
+async fn stream_without_a_kind_byte_is_reset_with_code_4_after_the_timeout() {
+    let timeout = Duration::from_millis(500);
+    let h = Harness::start_with(target(echo).await, None, |o| {
+        o.stream_start_timeout = timeout;
+    })
+    .await;
+    let (_silent_send, mut silent) = within("open stream", h.conn.open_bi()).await.unwrap();
+    let started = Instant::now();
+    // why: a later stream's first byte makes the server accept the silent one too.
+    let (mut send, mut recv) = h.stream().await;
+    send.write_all(b"hi").await.unwrap();
+    send.finish().unwrap();
+    assert_eq!(within("echo", recv.read_to_end(64)).await.unwrap(), b"hi");
+
+    assert_eq!(reset_code(&mut silent).await, 4);
+    assert!(started.elapsed() >= timeout, "{:?}", started.elapsed());
+}
+
+#[tokio::test]
+async fn streams_past_the_tunnel_cap_are_reset_with_code_1() {
+    let h = Harness::start_with(target(echo).await, None, |o| {
+        o.max_target_connections = 2;
+    })
+    .await;
+    let mut open = Vec::new();
+    for _ in 0..2 {
+        let (mut send, mut recv) = h.stream().await;
+        // why: the echo shows the server holds a target connection for it.
+        send.write_all(b"hi").await.unwrap();
+        within("echo", recv.read_exact(&mut [0; 2])).await.unwrap();
+        open.push((send, recv));
+    }
+
+    let (_send, mut over) = h.stream().await;
+    // why: literal from the design: code 1 is "target unreachable".
+    assert_eq!(reset_code(&mut over).await, 1);
+    for (mut send, mut recv) in open {
+        send.write_all(b"still").await.unwrap();
+        send.finish().unwrap();
+        let echoed = within("echo", recv.read_to_end(64)).await.unwrap();
+        assert_eq!(echoed, b"still");
+    }
+    // A stream that ended gives its place back.
+    let (mut send, mut recv) = h.stream().await;
+    send.write_all(b"again").await.unwrap();
+    send.finish().unwrap();
+    assert_eq!(
+        within("echo", recv.read_to_end(64)).await.unwrap(),
+        b"again"
+    );
 }
 
 /// Writes zeros to `w` until a write fails.
