@@ -42,7 +42,7 @@ LimitNOFILE=4096
 [Install]
 WantedBy=default.target
 "#;
-    let unit = render_systemd_unit(Path::new(HOME), Path::new(EXE), None);
+    let unit = render_systemd_unit(Path::new(HOME), Path::new(EXE), None, &[]);
     assert_eq!(unit, expected);
 }
 
@@ -78,20 +78,20 @@ fn launchd_plist_runs_serve_for_the_home_and_keeps_it_alive() {
 </dict>
 </plist>
 "#;
-    let plist = render_launchd_plist(Path::new(HOME), Path::new(EXE), None);
+    let plist = render_launchd_plist(Path::new(HOME), Path::new(EXE), None, &[]);
     assert_eq!(plist, expected);
 }
 
 #[test]
 fn a_relay_ca_goes_into_the_unit_and_plist_environment() {
     let ca = Path::new("/etc/voidwire/relay & ca.pem");
-    let unit = render_systemd_unit(Path::new(HOME), Path::new(EXE), Some(ca));
+    let unit = render_systemd_unit(Path::new(HOME), Path::new(EXE), Some(ca), &[]);
     let env = "Environment=\"VOIDWIRE_HOME=/srv/tom & jerry\"
 Environment=\"VOIDWIRE_RELAY_CA=/etc/voidwire/relay & ca.pem\"
 Restart=always
 ";
     assert!(unit.contains(env), "{unit}");
-    let plist = render_launchd_plist(Path::new(HOME), Path::new(EXE), Some(ca));
+    let plist = render_launchd_plist(Path::new(HOME), Path::new(EXE), Some(ca), &[]);
     let env = "      <key>VOIDWIRE_HOME</key>
       <string>/srv/tom &amp; jerry</string>
       <key>VOIDWIRE_RELAY_CA</key>
@@ -266,6 +266,45 @@ fn without_install_it_prints_the_unit_and_touches_nothing() {
     let out = stdout(service(user.path(), Path::new("/srv/tom & jerry/")).arg("--systemd"));
     assert!(out.contains("/voidwire-server-7f2a0f36.service\n"), "{out}");
     assert!(out.contains(" --home \"/srv/tom & jerry\"\n"), "{out}");
+}
+
+#[test]
+fn serves_privacy_flags_follow_the_home_in_the_unit_and_plist_only_when_given() {
+    let user = tempfile::tempdir().unwrap();
+    let home = user.path().join(".voidwire");
+    let (exe, shown) = (exe(), home.display());
+    let flags = ["--relay-only", "--bind", "all", "--portmap"];
+    let out = stdout(service(user.path(), &home).arg("--systemd").args(flags));
+    let exec = format!(
+        "\nExecStart={} serve --home {shown} --relay-only --bind all --portmap\n",
+        exe.display()
+    );
+    assert!(out.contains(&exec), "{out}");
+    let out = stdout(service(user.path(), &home).arg("--systemd"));
+    let exec = format!("\nExecStart={} serve --home {shown}\n", exe.display());
+    assert!(out.contains(&exec), "{out}");
+
+    let flags = ["--relay-only", "--bind", "primary", "--portmap"];
+    let out = stdout(service(user.path(), &home).arg("--launchd").args(flags));
+    let program = format!(
+        "    <array>
+      <string>{}</string>
+      <string>serve</string>
+      <string>--home</string>
+      <string>{shown}</string>
+      <string>--relay-only</string>
+      <string>--bind</string>
+      <string>primary</string>
+      <string>--portmap</string>
+    </array>
+",
+        exe.display()
+    );
+    assert!(out.contains(&program), "{out}");
+    let out = stdout(service(user.path(), &home).arg("--launchd"));
+    let program =
+        format!("      <string>--home</string>\n      <string>{shown}</string>\n    </array>\n");
+    assert!(out.contains(&program), "{out}");
 }
 
 #[test]

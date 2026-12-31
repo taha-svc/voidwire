@@ -158,7 +158,8 @@ are `tunnel_added`, `tunnel_updated`, `enrollment_added` (a link was minted),
 
 ```text
 voidwire service [--port N [--name T] [--host H] [--bandwidth RATE]]
-                 [--relay URL]... [--systemd | --launchd] [--install]
+                 [--relay URL]... [--relay-only] [--bind all|primary] [--portmap]
+                 [--systemd | --launchd] [--install]
 ```
 
 Prints the systemd user unit (Linux) or launchd LaunchAgent (macOS) that keeps
@@ -176,6 +177,7 @@ prompt, so it fails if none is set.
 | `--host H` | Host of the app, default `127.0.0.1`. Needs `--port` |
 | `-b`, `--bandwidth RATE` | Cap per direction. Needs `--port` |
 | `--relay URL` | Relay to serve on, saved by `--install`. Repeat it for a fallback list |
+| `--relay-only`, `--bind all\|primary`, `--portmap` | Passed to the unit's `serve`. See [serve](#serve) |
 | `--systemd` | A systemd user unit. The default on Linux |
 | `--launchd` | A launchd LaunchAgent. The default on macOS |
 | `--install` | Write the file and print the commands that start it, instead of printing the file |
@@ -187,9 +189,10 @@ default home's unit is `voidwire-server.service` in
 `server-` and 8 hex digits of a hash of its path instead of `server`. The
 LaunchAgent logs to `<home>/logs/`.
 
-The unit runs `voidwire serve --home <home>` from the binary's full path, with
-no other flags, so the service uses the default `--bind primary` with direct
-paths allowed. If `VOIDWIRE_RELAY_CA` is set, the unit sets it too.
+The unit runs `voidwire serve --home <home>` from the binary's full path,
+followed by whichever of `--relay-only`, `--bind` and `--portmap` you gave.
+Without them the service uses serve's defaults: `--bind primary`, direct paths
+allowed, no port mapping. If `VOIDWIRE_RELAY_CA` is set, the unit sets it too.
 
 ### migrate
 

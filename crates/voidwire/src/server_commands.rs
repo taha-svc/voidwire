@@ -68,7 +68,7 @@ pub struct ServeArgs {
 
 /// `--bind`.
 #[derive(Clone, Copy, ValueEnum)]
-enum Bind {
+pub(crate) enum Bind {
     /// Every interface
     All,
     /// Only the default-route interface
