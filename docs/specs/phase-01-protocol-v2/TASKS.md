@@ -19,7 +19,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Acceptance:** `cargo test --workspace` passes on an empty test.
   `cargo fmt --check` and `cargo clippy -- -D warnings` pass. CI runs fmt,
   clippy and tests on Linux and macOS, alongside the existing Node jobs.
-- **Depends on:** none. **Estimate:** S. **Status:** todo
+- **Depends on:** none. **Estimate:** S. **Status:** done
 
 ### T2. Parse and format pairing links
 
@@ -50,8 +50,9 @@ Paths below are relative to the repo root. Core code lives in
 - **Description:** rusqlite with bundled SQLite in WAL mode. Tables: tunnels
   (name, target host and port, bandwidth), devices (tunnel, public key, label,
   enrolled at), enrollment keys (tunnel, public key, expires at, used at),
-  audit. Operations: add, update and remove tunnels; mint an enrollment
-  (returns the code); consume an enrollment and pin a key in one transaction;
+  audit. Operations: add, update and remove tunnels; add an enrollment from
+  its public key (the caller makes the code and derives the key with T3);
+  consume an enrollment and pin a key in one transaction;
   revoke; list; read the audit log; report changes via `PRAGMA data_version`.
 - **Requirements:** R1, R2, R6, R10. **Design:** Enrollment, devices and
   revocation; Implementation plan.
@@ -270,7 +271,9 @@ Paths below are relative to the repo root. Core code lives in
 
 ### T22. Replace `deploy/relay` with iroh-relay
 
-- **Description:** Docker Compose (or a systemd unit) running iroh-relay 1.7
+- **Description:** In `deploy/iroh-relay/` (0.1's e2e suite still reads
+  `deploy/relay/`; T25 removes it): Docker Compose (or a systemd unit) running
+  iroh-relay 1.7
   with a `config.toml`: Let's Encrypt certificates, metrics bound to
   localhost, per-connection `client.rx` limits, access open by default.
   Document ports 443/tcp and 7842/udp.
@@ -324,7 +327,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Requirements:** R3, R8. **Design:** Open questions 1 and 2.
 - **Acceptance:** The issue is filed, with the lab steps to reproduce, and
   linked from the design doc.
-- **Depends on:** none. **Estimate:** S. **Status:** todo
+- **Depends on:** none. **Estimate:** S. **Status:** in-progress (draft awaits approval before posting)
 
 ## Not in this phase
 
@@ -372,7 +375,7 @@ Paths below are relative to the repo root. Core code lives in
 | Gate | Parallel tasks (no shared files) |
 |---|---|
 | Start | `T1` (`Cargo.toml`, `crates/*/Cargo.toml`, `.github/workflows/ci.yml`) ∥ `T26` (no repo files) |
-| After **T1** | `T2` (`link.rs`) ∥ `T3` (`enroll.rs`) ∥ `T4` (`store.rs`) ∥ `T5` (`target.rs`) ∥ `T6` (`home.rs`) ∥ `T7` (`endpoint.rs`) ∥ `T9` (`control.rs`) ∥ `T11` (`bandwidth.rs`) ∥ `T22` (`deploy/relay/`) |
+| After **T1** | `T2` (`link.rs`) ∥ `T3` (`enroll.rs`) ∥ `T4` (`store.rs`) ∥ `T5` (`target.rs`) ∥ `T6` (`home.rs`) ∥ `T7` (`endpoint.rs`) ∥ `T9` (`control.rs`) ∥ `T11` (`bandwidth.rs`) ∥ `T22` (`deploy/iroh-relay/`) |
 | After **T4, T7** | `T8` (`admission.rs`) |
 | After **T2, T6** | `T17` (`crates/voidwire/src/relay_choice.rs`) |
 | After **T3, T8, T9** | `T10` (`server.rs`) |
