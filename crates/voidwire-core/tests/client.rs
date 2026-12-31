@@ -107,6 +107,26 @@ fn pairings_file_is_0600_in_a_0700_home() {
     assert_eq!(mode(&home), 0o700);
 }
 
+#[test]
+fn saving_doesnt_follow_a_symlink_planted_at_the_temp_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("client");
+    std::fs::create_dir(&home).unwrap();
+    let victim = dir.path().join("victim");
+    std::fs::write(&victim, "keep").unwrap();
+    std::os::unix::fs::symlink(&victim, home.join("pairings.json.tmp")).unwrap();
+    let server = SecretKey::generate().public();
+    let saved = pairing(server, "web");
+
+    save(&home, &saved).unwrap();
+
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+    let file = std::fs::symlink_metadata(home.join("pairings.json")).unwrap();
+    assert!(file.is_file(), "{file:?}");
+    let found = find(&home, &server, "web").unwrap().unwrap();
+    assert_eq!(found.secret_key.public(), saved.secret_key.public());
+}
+
 /// Fails the test instead of hanging when `fut` takes over 5 s.
 async fn within<T>(what: &str, fut: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(5), fut)
@@ -351,4 +371,41 @@ async fn a_saved_pairing_takes_the_relays_of_the_link() {
     assert_eq!(saved.secret_key.public(), key);
     assert_eq!(saved.relays, h.link.relays);
     assert_eq!(h.store().devices("web").unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_link_whose_relays_reach_nothing_leaves_the_saved_pairing_working() {
+    let h = Harness::start().await;
+    let client = tempfile::tempdir().unwrap();
+    let first = within("enroll", enroll(client.path(), &h.link, &options()))
+        .await
+        .unwrap();
+    let key = first.pairing.secret_key.public();
+    within("close", first.endpoint.close()).await;
+    // An old link for the same server and tunnel, with its relay swapped.
+    let swapped = Link {
+        relays: vec![RelayEntry {
+            url: "https://attacker-relay.invalid".parse().unwrap(),
+            quic_port: 7842,
+        }],
+        ..h.link.clone()
+    };
+
+    // why: 20 s, since nothing answers through that relay until the
+    // handshake times out (the client's 15 s idle timeout).
+    let failed = tokio::time::timeout(
+        Duration::from_secs(20),
+        enroll(client.path(), &swapped, &options()),
+    )
+    .await
+    .expect("enroll on a relay that reaches nothing: no result within 20 s");
+
+    assert!(failed.is_err(), "{failed:?}");
+    let saved = find(client.path(), &h.link.server, "web").unwrap().unwrap();
+    assert_eq!(saved.secret_key.public(), key);
+    assert_eq!(saved.relays, h.link.relays);
+    let ready = within("connect", connect(&saved, &options()))
+        .await
+        .unwrap();
+    assert_ready(ready).await;
 }

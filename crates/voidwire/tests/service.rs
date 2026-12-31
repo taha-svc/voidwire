@@ -42,7 +42,7 @@ LimitNOFILE=4096
 [Install]
 WantedBy=default.target
 "#;
-    let unit = render_systemd_unit(Path::new(HOME), Path::new(EXE), None, &[]);
+    let unit = render_systemd_unit(Path::new(HOME), Path::new(EXE), None, &[]).unwrap();
     assert_eq!(unit, expected);
 }
 
@@ -85,7 +85,7 @@ fn launchd_plist_runs_serve_for_the_home_and_keeps_it_alive() {
 #[test]
 fn a_relay_ca_goes_into_the_unit_and_plist_environment() {
     let ca = Path::new("/etc/voidwire/relay & ca.pem");
-    let unit = render_systemd_unit(Path::new(HOME), Path::new(EXE), Some(ca), &[]);
+    let unit = render_systemd_unit(Path::new(HOME), Path::new(EXE), Some(ca), &[]).unwrap();
     let env = "Environment=\"VOIDWIRE_HOME=/srv/tom & jerry\"
 Environment=\"VOIDWIRE_RELAY_CA=/etc/voidwire/relay & ca.pem\"
 Restart=always
@@ -99,6 +99,33 @@ Restart=always
     </dict>
 ";
     assert!(plist.contains(env), "{plist}");
+}
+
+#[test]
+fn systemd_unit_escapes_specifiers_in_every_word_and_variables_in_exec_start() {
+    // why: systemd reads `%h` as the user's home in all three settings, and
+    // `${HOME}` as a variable in ExecStart= only.
+    let ca = Path::new("/etc/%i/$CA.pem");
+    let unit = render_systemd_unit(Path::new("/srv/%h"), Path::new(EXE), Some(ca), &[]).unwrap();
+    let lines = "ExecStart=/opt/voidwire/bin/voidwire serve --home /srv/%%h
+Environment=VOIDWIRE_HOME=/srv/%%h
+Environment=\"VOIDWIRE_RELAY_CA=/etc/%%i/$CA.pem\"
+Restart=always
+";
+    assert!(unit.contains(lines), "{unit}");
+    assert!(unit.contains("\nReadWritePaths=/srv/%%h\n"), "{unit}");
+
+    let exe = Path::new("/opt/$v/%n/voidwire");
+    let unit = render_systemd_unit(Path::new("/srv/${HOME}"), exe, None, &[]).unwrap();
+    let lines = "ExecStart=\"/opt/$$v/%%n/voidwire\" serve --home \"/srv/$${HOME}\"
+Environment=\"VOIDWIRE_HOME=/srv/${HOME}\"
+Restart=always
+";
+    assert!(unit.contains(lines), "{unit}");
+    assert!(
+        unit.contains("\nReadWritePaths=\"/srv/${HOME}\"\n"),
+        "{unit}"
+    );
 }
 
 /// `voidwire --home <home> service`, with HOME and XDG_CONFIG_HOME in `user`
@@ -335,6 +362,39 @@ fn install_refuses_a_bad_tunnel_or_no_relay_before_writing_anything() {
         .assert()
         .failure()
         .stderr(contains("cannot be used with"));
+}
+
+#[test]
+fn systemd_refuses_a_home_with_a_newline_before_writing_anything() {
+    let user = tempfile::tempdir().unwrap();
+    // why: a newline would end the line in the unit and start a setting.
+    let home = user.path().join("h\nExecStartPre=/bin/evil");
+    let relay = "http://127.0.0.1:3340";
+    for install in [&[][..], &["--install", "--relay", relay]] {
+        service(user.path(), &home)
+            .arg("--systemd")
+            .args(install)
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(contains("has a control character"))
+            .stderr(contains("h\\nExecStartPre=/bin/evil"));
+    }
+    assert!(!home.exists());
+    assert!(!user.path().join("config").exists());
+}
+
+#[test]
+fn systemd_unit_refuses_a_binary_or_relay_ca_path_with_a_control_character() {
+    let (home, exe) = (Path::new(HOME), Path::new(EXE));
+    let bad_exe = Path::new("/opt/voidwire\r/voidwire");
+    let err = render_systemd_unit(home, bad_exe, None, &[]).unwrap_err();
+    let why = r#"the voidwire binary path "/opt/voidwire\r/voidwire" has a control character"#;
+    assert!(err.to_string().starts_with(why), "{err}");
+    let bad_ca = Path::new("/etc/ca\u{1b}.pem");
+    let err = render_systemd_unit(home, exe, Some(bad_ca), &[]).unwrap_err();
+    let why = r#"the VOIDWIRE_RELAY_CA path "/etc/ca\u{1b}.pem" has a control character"#;
+    assert!(err.to_string().starts_with(why), "{err}");
 }
 
 #[test]
