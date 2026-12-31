@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use voidwire_core::home::default_home;
 
+mod migrate;
 pub mod relay_choice;
 mod server_commands;
 
@@ -54,6 +55,12 @@ enum Commands {
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=1000))]
         limit: u32,
     },
+    /// Import a 0.1 home's tunnels, targets and caps; devices pair again
+    Migrate {
+        /// 0.1 home holding voidwire.sqlite [default: the home]
+        #[arg(long, value_name = "DIR")]
+        from: Option<PathBuf>,
+    },
 }
 
 /// Entry point shared by the `voidwire` and `vw` binaries.
@@ -80,5 +87,6 @@ async fn dispatch(home: &Path, command: Commands) -> anyhow::Result<()> {
         Commands::Revoke { name, device } => server_commands::revoke(home, &name, &device),
         Commands::Status => server_commands::status(home),
         Commands::Audit { limit } => server_commands::audit(home, limit),
+        Commands::Migrate { from } => migrate::migrate(home, from.as_deref().unwrap_or(home)),
     }
 }

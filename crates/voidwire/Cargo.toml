@@ -23,6 +23,7 @@ path = "src/bin/vw.rs"
 voidwire-core.workspace = true
 clap.workspace = true
 anyhow.workspace = true
+rusqlite.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
