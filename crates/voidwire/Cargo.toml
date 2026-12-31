@@ -1,0 +1,33 @@
+[package]
+name = "voidwire"
+description = "End-to-end encrypted TCP tunnels, direct when NATs allow, through a relay you choose"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "voidwire_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "voidwire"
+path = "src/main.rs"
+
+[[bin]]
+name = "vw"
+path = "src/bin/vw.rs"
+
+[dependencies]
+voidwire-core.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+assert_cmd.workspace = true
+predicates.workspace = true
+tempfile.workspace = true
