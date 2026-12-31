@@ -442,6 +442,9 @@ v2 uses iroh-relay, matching the iroh crate version.
 
 ## Implementation plan
 
+The task breakdown is in
+[`docs/specs/phase-01-protocol-v2/TASKS.md`](specs/phase-01-protocol-v2/TASKS.md).
+
 1. **`crates/voidwire-core`**: link parsing, the store (rusqlite with bundled
    SQLite in WAL mode, so the CLI and the server write without the 0.1
    snapshot lock), enrollment, the control protocol, serve and connect,
