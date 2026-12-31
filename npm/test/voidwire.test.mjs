@@ -19,6 +19,9 @@ const skip = hostTarget ? false : `no release target for ${process.platform}`;
 
 const VERSION = "1.2.3";
 const RUN_TIMEOUT_MS = 30_000;
+// The owner the fake tarballs record. Real ones recorded the CI runner's
+// uid, which isn't the installing user either.
+const TARBALL_OWNER_ID = 4242;
 
 const FAKE_VOIDWIRE = `#!/bin/sh
 echo "fake voidwire:$*"
@@ -47,6 +50,15 @@ function assetName(target) {
   return `voidwire-${VERSION}-${target}.tar.gz`;
 }
 
+// tar flags that record TARBALL_OWNER_ID as the owner of every entry.
+function tarballOwnerFlags() {
+  const id = String(TARBALL_OWNER_ID);
+  const version = execFileSync("tar", ["--version"], { encoding: "utf8" });
+  return version.includes("GNU tar")
+    ? [`--owner=${id}`, `--group=${id}`, "--numeric-owner"]
+    : ["--uid", id, "--gid", id];
+}
+
 // Packs a release tarball as the contract describes and returns its bytes.
 function packTarball(target, script) {
   const name = `voidwire-${VERSION}-${target}`;
@@ -60,7 +72,14 @@ function packTarball(target, script) {
     fs.writeFileSync(path.join(dir, doc), `${doc}\n`);
   }
   const tarball = path.join(staging, `${name}.tar.gz`);
-  execFileSync("tar", ["-czf", tarball, "-C", staging, name]);
+  execFileSync("tar", [
+    ...tarballOwnerFlags(),
+    "-czf",
+    tarball,
+    "-C",
+    staging,
+    name,
+  ]);
   return fs.readFileSync(tarball);
 }
 
@@ -212,6 +231,38 @@ test("first run downloads, verifies, extracts and runs the binary", { skip }, as
   assert.equal(second.stdout, "fake voidwire:stdin\nstdin:hello\n");
   assert.equal(second.code, 0);
   assert.equal(requests.length, 1);
+});
+
+test("extracted files belong to the user who ran the shim", { skip }, async () => {
+  const packageDir = preparedPackage();
+  // A tar first on PATH that logs its arguments and runs the real one, so a
+  // test run without root still shows whether the shim asks tar not to
+  // restore the recorded owner. (tar run as root restores it by default.)
+  const realTar = execFileSync("sh", ["-c", "command -v tar"], {
+    encoding: "utf8",
+  }).trim();
+  const toolDir = fs.mkdtempSync(path.join(workDir, "tools-"));
+  const tarArgsLog = path.join(toolDir, "tar-args");
+  fs.writeFileSync(
+    path.join(toolDir, "tar"),
+    `#!/bin/sh\nprintf '%s\\n' "$@" > '${tarArgsLog}'\nexec '${realTar}' "$@"\n`,
+    { mode: 0o755 },
+  );
+
+  const result = await runShim(packageDir, ["exit", "0"], {
+    env: { PATH: `${toolDir}${path.delimiter}${process.env.PATH}` },
+  });
+  assert.equal(result.stderr, "");
+  assert.equal(result.code, 0);
+  const tarArgs = fs.readFileSync(tarArgsLog, "utf8").trim().split("\n");
+  assert.ok(tarArgs.includes("--no-same-owner"), `tar ${tarArgs.join(" ")}`);
+  const dir = path.dirname(installedBinary(packageDir));
+  const files = [dir, ...fs.readdirSync(dir).map((f) => path.join(dir, f))];
+  for (const file of files) {
+    const { uid, gid } = fs.statSync(file);
+    assert.equal(uid, process.getuid(), file);
+    assert.notEqual(gid, TARBALL_OWNER_ID, file);
+  }
 });
 
 test("a tampered tarball is refused", { skip }, async () => {

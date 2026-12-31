@@ -13,7 +13,13 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # The toolchain comes from the runner's rustup, as in release.yml.
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      # why: a tag, not a commit SHA, is enough here: this job holds no
+      # secrets and publishes nothing, and release.yml restores no cache.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |

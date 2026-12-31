@@ -111,10 +111,14 @@ async function ensureBinary() {
   try {
     const tarballPath = path.join(staging, asset);
     fs.writeFileSync(tarballPath, tarball);
-    const tar = spawnSync("tar", ["-xzf", tarballPath, "-C", staging], {
-      stdio: ["ignore", "ignore", "pipe"],
-      timeout: TAR_TIMEOUT_MS,
-    });
+    // why: tar run as root (a sudo `npm install -g`) gives the files the
+    // owner recorded in the tarball unless told not to, and that uid can be
+    // anyone on this machine. GNU tar and bsdtar both take --no-same-owner.
+    const tar = spawnSync(
+      "tar",
+      ["--no-same-owner", "-xzf", tarballPath, "-C", staging],
+      { stdio: ["ignore", "ignore", "pipe"], timeout: TAR_TIMEOUT_MS },
+    );
     if (tar.error || tar.status !== 0) {
       const reason = tar.error
         ? tar.error.message
