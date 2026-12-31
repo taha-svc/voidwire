@@ -208,8 +208,9 @@ Paths below are relative to the repo root. Core code lives in
 - **Requirements:** R7, R8. **Design:** Which local addresses become
   candidates.
 - **Acceptance:** Unit test with a fake interface state: a change triggers
-  one rebuild, an unrelated change triggers none. In the NAT lab, renumbering
-  the server's LAN address brings the direct path back within 10 s.
+  one rebuild, an unrelated change triggers none. After a forced rebuild the
+  same server id accepts a new connection. The NAT-lab renumber check (direct
+  path back within 10 s) runs in T23.
 - **Depends on:** T7, T10. **Estimate:** M. **Status:** todo
 
 ## CLI
@@ -245,7 +246,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Requirements:** R7, R10. **Design:** Implementation plan.
 - **Acceptance:** CLI tests for each command. `probe` reports `direct` within
   2 s against a local server.
-- **Depends on:** T15, T17. **Estimate:** M. **Status:** todo
+- **Depends on:** T15, T17, T18 (both add commands to the CLI). **Estimate:** M. **Status:** todo
 
 ### T20. Generate service files
 
@@ -292,7 +293,8 @@ Paths below are relative to the repo root. Core code lives in
 - **Requirements:** R7, R13. **Design:** Implementation plan.
 - **Acceptance:** The process-level e2e runs on every push. The lab workflow
   reproduces the spike's matrix: cone/cone direct, symmetric relayed, the
-  leak test and the 40-candidate case.
+  leak test and the 40-candidate case, and T16's server renumber (direct
+  again within 10 s).
 - **Depends on:** T19, T22. **Estimate:** M. **Status:** todo
 
 ### T24. Rewrite the docs for v2
@@ -360,8 +362,8 @@ Paths below are relative to the repo root. Core code lives in
 | T15 | T12, T14 | T19 | M | client |
 | T16 | T7, T10 | none | M | server |
 | T17 | T2, T6 | T18, T19 | S | cli |
-| T18 | T10, T13, T17 | T20, T21, T24 | L | cli |
-| T19 | T15, T17 | T23, T24 | M | cli |
+| T18 | T10, T13, T17 | T19, T20, T21, T24 | L | cli |
+| T19 | T15, T17, T18 | T23, T24 | M | cli |
 | T20 | T18 | none | S | cli |
 | T21 | T4, T18 | none | S | cli |
 | T22 | T1 | T23, T24 | M | infra |
@@ -383,8 +385,8 @@ Paths below are relative to the repo root. Core code lives in
 | After **T13** | `T16` (`netchange.rs`, endpoint rebuild in `server.rs`) |
 | After **T12, T14** | `T15` (`listener.rs`) |
 | After **T13, T17** | `T18` (`crates/voidwire/src/cmd/server.rs`) |
-| After **T15, T17** | `T19` (`crates/voidwire/src/cmd/client.rs`) |
-| After **T18** | `T20` (`cmd/service.rs`) ∥ `T21` (`cmd/migrate.rs`) |
+| After **T15, T18** | `T19` (`crates/voidwire/src/cmd/client.rs`) |
+| After **T18** | `T20` (`cmd/service.rs`) ∥ `T21` (`cmd/migrate.rs`); both add one command to the CLI's command list, a one-line merge |
 | After **T18, T19, T22** | `T23` (`crates/voidwire/tests/`, `.github/workflows/nat-lab.yml`) ∥ `T24` (`README.md`, `docs/`) |
 | After **T23, T24** | `T25` (`.github/workflows/release.yml`, `package.json`, `Formula/`) |
 
