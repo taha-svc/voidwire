@@ -429,13 +429,36 @@ async fn connection_past_max_pending_closes_the_oldest_pending_one() {
     }
 }
 
+#[tokio::test]
+async fn fifth_ready_connection_of_a_key_closes_its_oldest() {
+    let h = Harness::start().await;
+    let client = h.client(h.enroll_device().await).await;
+    let mut ready = Vec::new();
+    for _ in 0..5 {
+        let conn = h.dial(&client).await;
+        let (control, reply) = send_first(&conn, &hello("web")).await;
+        assert!(matches!(reply, ControlMessage::Ready { .. }), "{reply:?}");
+        ready.push((conn, control));
+    }
+
+    let (oldest, _oldest_control) = ready.remove(0);
+    // why: literal from the design: close code 3 is "protocol error".
+    assert_eq!(close_code(&oldest).await, 3);
+    for (conn, _control) in &ready {
+        assert_eq!(conn.close_reason(), None);
+    }
+}
+
 #[test]
 fn options_default_to_the_design() {
     let options = ServerOptions::new("home".into(), RelayMap::empty());
     // why: literals from the design: 10 s to send hello, at most 64 pending,
-    // `serve` binds primary, port mapping is off.
+    // 10 s for a stream's kind byte and its dial, at most 256 target
+    // connections per tunnel, `serve` binds primary, port mapping is off.
     assert_eq!(options.hello_timeout, Duration::from_secs(10));
     assert_eq!(options.max_pending, 64);
+    assert_eq!(options.stream_start_timeout, Duration::from_secs(10));
+    assert_eq!(options.max_target_connections, 256);
     assert_eq!(options.bind, BindMode::Primary);
     assert!(!options.relay_only && !options.portmap);
 }

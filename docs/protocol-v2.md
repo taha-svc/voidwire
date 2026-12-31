@@ -382,6 +382,7 @@ prefer public and LAN addresses over the rest (open question 2).
 | Connection idle timeout | 15 s | 30 s | after a hard kill the relay path is the last open path, so only this closes the connection; at 30 s a client couldn't reconnect for half a minute (found by the e2e test). 15 s still rides out a relay reconnect |
 | Concurrent bidirectional streams | 1024 | 100 | browsers open many connections at once; the spike hit 100 |
 | Unidirectional streams | 0 | 100 | unused |
+| Connection receive window | 16 MiB | unlimited | caps what one peer can make the other buffer; at 1.25 MB per stream, 1024 streams could hold over 1 GB |
 
 Going back to direct after an outage took 21 to 45 s in the spike. That
 follows iroh's internal timers, a 5 s hole-punch interval and a 60 s upgrade

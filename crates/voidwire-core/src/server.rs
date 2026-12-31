@@ -11,6 +11,7 @@ use iroh::tls::CaTlsConfig;
 use iroh::{Endpoint, EndpointId, PublicKey, RelayMap};
 use n0_future::task::AbortOnDropHandle;
 use netwatch::interfaces::State;
+use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::admission::{Admission, Admitted};
@@ -26,17 +27,28 @@ use crate::home::{HomeError, load_or_create_server_key};
 use crate::link::{Link, RelayEntry};
 use crate::netchange::{POLL_INTERVAL, Primary, needs_rebuild, primary};
 use crate::revoke::revoked;
-use crate::store::{Store, StoreError};
-use crate::streams::serve_stream;
+use crate::store::{Store, StoreError, Tunnel};
+use crate::streams::{STREAM_START_TIMEOUT, serve_stream};
 
 /// Most data streams open at once, as `ready` announces it.
 // why: must match max_concurrent_bidi_streams in endpoint.rs's transport config.
 const MAX_STREAMS: u32 = 1024;
 
+/// Most target connections, and so data streams, one tunnel has open at once
+/// across all its connections; the server resets streams past it.
+pub const MAX_TARGET_CONNECTIONS: usize = 256;
+
+/// Most ready connections one client key keeps; the server closes its oldest
+/// past it.
+// why: a client needs one per pairing; the rest covers reconnects while the
+// server still holds connections the client already lost.
+const MAX_CONNECTIONS_PER_KEY: usize = 4;
+
 /// Close reason when the first message is missing, late or malformed.
 const NO_HELLO: &[u8] = b"expected hello or enroll";
 
-/// How often the server checks the store for caps changed by other handles.
+/// How often the server checks the store for caps and targets changed by
+/// other handles.
 // why: as admission's watcher, so a changed cap applies within the design's 2 s.
 const CAPS_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -65,11 +77,17 @@ pub struct ServerOptions {
     pub hello_timeout: Duration,
     /// Most connections kept before their first message.
     pub max_pending: usize,
+    /// Time a data stream has to send its kind byte, and then the target has
+    /// to accept the dial.
+    pub stream_start_timeout: Duration,
+    /// Most target connections one tunnel has open at once.
+    pub max_target_connections: usize,
 }
 
 impl ServerOptions {
     /// The design's defaults: `--bind primary`, no relay-only, no port mapping,
-    /// [`HELLO_TIMEOUT`] and [`MAX_PENDING`].
+    /// [`HELLO_TIMEOUT`], [`MAX_PENDING`], [`STREAM_START_TIMEOUT`] and
+    /// [`MAX_TARGET_CONNECTIONS`].
     pub fn new(home: PathBuf, relays: RelayMap) -> Self {
         Self {
             home,
@@ -80,6 +98,8 @@ impl ServerOptions {
             ca_tls_config: None,
             hello_timeout: HELLO_TIMEOUT,
             max_pending: MAX_PENDING,
+            stream_start_timeout: STREAM_START_TIMEOUT,
+            max_target_connections: MAX_TARGET_CONNECTIONS,
         }
     }
 }
@@ -101,18 +121,36 @@ pub enum ServerError {
     Bind(#[from] iroh::endpoint::BindError),
 }
 
-/// What a data stream of a ready tunnel needs.
+/// What the data streams of a ready tunnel need, one per tunnel, shared by
+/// all its connections and kept as in the store.
 pub struct TunnelCtx {
     /// Tunnel name.
     pub name: String,
-    /// Target host the server dials.
-    pub target_host: String,
-    /// Target port.
-    pub target_port: u16,
-    /// The tunnel's bucket for client to target bytes, shared by all its connections.
+    /// Target host and port the server dials.
+    target: Mutex<(String, u16)>,
+    /// The tunnel's bucket for client to target bytes.
     pub up: TokenBucket,
-    /// The tunnel's bucket for target to client bytes, shared by all its connections.
+    /// The tunnel's bucket for target to client bytes.
     pub down: TokenBucket,
+    /// [`ServerOptions::stream_start_timeout`].
+    pub stream_start_timeout: Duration,
+    /// A permit per data stream served, [`ServerOptions::max_target_connections`]
+    /// in all.
+    pub target_connections: Semaphore,
+}
+
+impl TunnelCtx {
+    /// The target host and port the server dials now.
+    pub fn target(&self) -> (String, u16) {
+        self.target.lock().unwrap().clone()
+    }
+
+    /// Sets the target and both buckets' cap to `tunnel`'s.
+    fn update(&self, tunnel: &Tunnel) {
+        *self.target.lock().unwrap() = (tunnel.target_host.clone(), tunnel.target_port);
+        self.up.set_rate(tunnel.bandwidth);
+        self.down.set_rate(tunnel.bandwidth);
+    }
 }
 
 /// A running server.
@@ -133,15 +171,19 @@ struct Shared {
     rebuild: tokio::sync::Mutex<EndpointOptions>,
     hello_timeout: Duration,
     max_pending: usize,
+    stream_start_timeout: Duration,
+    max_target_connections: usize,
     /// Connections that haven't sent their first message, oldest first.
     pending: Mutex<VecDeque<Connection>>,
+    /// Connections past `ready`, by client key, oldest first.
+    ready: Mutex<HashMap<PublicKey, VecDeque<Connection>>>,
     /// Every connection past the handshake, by client key and connection id.
     /// why: shutdown closes them all.
     live: Mutex<HashMap<(PublicKey, usize), Connection>>,
     admission: Admission,
     store: Mutex<Store>,
-    /// One pair of buckets (up, down) per tunnel name.
-    buckets: Mutex<HashMap<String, (TokenBucket, TokenBucket)>>,
+    /// Every tunnel served so far, by name.
+    tunnels: Mutex<HashMap<String, Arc<TunnelCtx>>>,
 }
 
 impl Server {
@@ -150,7 +192,8 @@ impl Server {
         let secret_key = load_or_create_server_key(&options.home)?;
         let path = store_path(&options.home);
         let store = Store::open(&path)?;
-        // why: read before any connection makes buckets, so no change goes unseen.
+        // why: read before any connection makes a tunnel context, so no change
+        // goes unseen.
         let caps_version = store.data_version()?;
         let admission = Admission::open(&path)?;
         let endpoint_options = EndpointOptions {
@@ -175,11 +218,14 @@ impl Server {
             rebuild: tokio::sync::Mutex::new(endpoint_options),
             hello_timeout: options.hello_timeout,
             max_pending: options.max_pending,
+            stream_start_timeout: options.stream_start_timeout,
+            max_target_connections: options.max_target_connections,
             pending: Mutex::default(),
+            ready: Mutex::default(),
             live: Mutex::default(),
             admission,
             store: Mutex::new(store),
-            buckets: Mutex::default(),
+            tunnels: Mutex::default(),
         });
         tokio::spawn(accept_loop(endpoint, shared.clone()));
         let watch = bound.map(|bound| {
@@ -255,10 +301,10 @@ async fn watch_primary(shared: Arc<Shared>, mut bound: Option<Primary>) {
     }
 }
 
-/// Applies the store's caps to the tunnels' buckets each time another handle
-/// commits after data version `seen`.
+/// Applies the store's caps and targets to the tunnels' contexts each time
+/// another handle commits after data version `seen`.
 // why: the server's own handle suffices, since its own writes, which leave
-// the data version unchanged, are enrollments and never change a cap. The
+// the data version unchanged, are enrollments and never change a tunnel. The
 // store calls are short WAL reads, as in admission's watcher.
 async fn watch_caps(shared: Arc<Shared>, mut seen: i64) {
     loop {
@@ -299,6 +345,7 @@ async fn serve_connection(shared: &Shared, conn: &Connection) {
         () = reset_streams(conn) => return,
     };
     let Some(ctx) = ctx else { return };
+    shared.add_ready(conn);
     let streams = async {
         while let Ok((send, recv)) = conn.accept_bi().await {
             tokio::spawn(serve_stream(ctx.clone(), send, recv));
@@ -313,6 +360,7 @@ async fn serve_connection(shared: &Shared, conn: &Connection) {
             conn.close(CLOSE_REVOKED, b"revoked");
         }
     }
+    shared.remove_ready(conn);
 }
 
 /// Resets every stream the client opens until the connection closes.
@@ -410,6 +458,31 @@ impl Shared {
         self.pending.lock().unwrap().retain(|c| c.stable_id() != id);
     }
 
+    /// Counts `conn` as ready, closing its key's oldest ready connection past
+    /// [`MAX_CONNECTIONS_PER_KEY`].
+    fn add_ready(&self, conn: &Connection) {
+        let mut ready = self.ready.lock().unwrap();
+        let conns = ready.entry(conn.remote_id()).or_default();
+        conns.push_back(conn.clone());
+        if conns.len() > MAX_CONNECTIONS_PER_KEY
+            && let Some(oldest) = conns.pop_front()
+        {
+            oldest.close(CLOSE_PROTOCOL_ERROR, b"too many connections");
+        }
+    }
+
+    /// Stops counting `conn` as ready.
+    fn remove_ready(&self, conn: &Connection) {
+        let (key, id) = (conn.remote_id(), conn.stable_id());
+        let mut ready = self.ready.lock().unwrap();
+        if let Some(conns) = ready.get_mut(&key) {
+            conns.retain(|c| c.stable_id() != id);
+            if conns.is_empty() {
+                ready.remove(&key);
+            }
+        }
+    }
+
     /// Retires `tunnel`'s enrollment key `enrollment` and pins `device` in one
     /// transaction, then reloads admission so the device can connect at once.
     /// False if the key is no longer live.
@@ -431,7 +504,7 @@ impl Shared {
         true
     }
 
-    /// Sets the buckets of every tunnel served so far to its cap in the store,
+    /// Sets the target and cap of every tunnel served so far to the store's,
     /// if another handle committed since data version `seen`.
     fn reload_caps_if_changed(&self, seen: &mut i64) -> Result<(), StoreError> {
         let store = self.store.lock().unwrap();
@@ -440,49 +513,47 @@ impl Shared {
             return Ok(());
         }
         let tunnels = store.tunnels()?;
-        let buckets = self.buckets.lock().unwrap();
+        let ctxs = self.tunnels.lock().unwrap();
         for tunnel in tunnels {
-            if let Some((up, down)) = buckets.get(&tunnel.name) {
-                up.set_rate(tunnel.bandwidth);
-                down.set_rate(tunnel.bandwidth);
+            if let Some(ctx) = ctxs.get(&tunnel.name) {
+                ctx.update(&tunnel);
             }
         }
         *seen = version;
         Ok(())
     }
 
-    /// Reads tunnel `name` from the store and sets its shared buckets to the
-    /// current cap, so a changed cap applies live.
+    /// Reads tunnel `name` from the store and sets its shared context to the
+    /// current target and cap, so a changed one applies live.
     fn tunnel_ctx(&self, name: &str) -> Option<(Arc<TunnelCtx>, Option<u64>)> {
-        // why: held until the buckets are set, so the caps watcher can't set
-        // a newer cap in between and be overwritten with this older one.
+        // why: held until the context is set, so the caps watcher can't set a
+        // newer target or cap in between and be overwritten with this older one.
         let store = self.store.lock().unwrap();
         let tunnels = store
             .tunnels()
             .inspect_err(|e| tracing::warn!("server: reading tunnels failed: {e}"))
             .ok()?;
         let tunnel = tunnels.into_iter().find(|t| t.name == name)?;
-        let (up, down) = self
-            .buckets
+        let ctx = self
+            .tunnels
             .lock()
             .unwrap()
             .entry(tunnel.name.clone())
             .or_insert_with(|| {
                 let bucket = || TokenBucket::new(tunnel.bandwidth);
-                (bucket(), bucket())
+                Arc::new(TunnelCtx {
+                    name: tunnel.name.clone(),
+                    target: Mutex::new((tunnel.target_host.clone(), tunnel.target_port)),
+                    up: bucket(),
+                    down: bucket(),
+                    stream_start_timeout: self.stream_start_timeout,
+                    target_connections: Semaphore::new(self.max_target_connections),
+                })
             })
             .clone();
-        up.set_rate(tunnel.bandwidth);
-        down.set_rate(tunnel.bandwidth);
+        ctx.update(&tunnel);
         drop(store);
-        let ctx = TunnelCtx {
-            name: tunnel.name,
-            target_host: tunnel.target_host,
-            target_port: tunnel.target_port,
-            up,
-            down,
-        };
-        Some((Arc::new(ctx), tunnel.bandwidth))
+        Some((ctx, tunnel.bandwidth))
     }
 }
 

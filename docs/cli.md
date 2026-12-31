@@ -68,8 +68,10 @@ The server dials only the host and port registered for a tunnel. `--host` must
 be `localhost` or an IP address that is loopback or private: `127.0.0.0/8`,
 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `::1` or
 `fc00::/7`. Link-local addresses and the cloud metadata addresses
-`169.254.169.254`, `100.100.100.200` and `fd00:ec2::254` are refused. Host
-names other than `localhost` are refused.
+`169.254.169.254`, `100.100.100.200`, `fd00:ec2::254`, `fd20:ce::254` and
+`fd00:c1::a9fe:a9fe` are refused. Host names other than `localhost` are
+refused. The server dials `localhost` as `127.0.0.1`, then `::1`, without
+looking it up.
 
 #### Rates
 

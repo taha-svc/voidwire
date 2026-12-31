@@ -115,7 +115,7 @@ async fn bind_primary(b: Builder) -> Result<Builder, PrimaryBindError> {
         .bind_addr_with_opts("[::]:0", BindOpts::default().set_is_required(false))?)
 }
 
-/// Path timers and stream limits from "Transport settings".
+/// Path timers, stream limits and the receive window from "Transport settings".
 fn transport_config() -> QuicTransportConfig {
     // why: the relay path is never abandoned while it is the last path, so
     // only this timeout notices a hard-killed peer (noq's default: 30 s); 15 s
@@ -127,5 +127,8 @@ fn transport_config() -> QuicTransportConfig {
         .keep_alive_interval(Duration::from_secs(2))
         .max_concurrent_bidi_streams(VarInt::from_u32(1024))
         .max_concurrent_uni_streams(VarInt::from_u32(0))
+        // why: noq's default is unbounded, so one peer filling 1024 streams
+        // of 1.25 MB each could make us buffer over a gigabyte.
+        .receive_window(VarInt::from_u32(16 << 20))
         .build()
 }
