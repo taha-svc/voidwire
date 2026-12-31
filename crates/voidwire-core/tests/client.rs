@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use iroh::{EndpointId, SecretKey, test_utils::run_relay_server, tls::CaTlsConfig};
-use voidwire_core::client::{ClientError, PairingConnection, connect, enroll};
+use voidwire_core::client::{ClientError, ClientOptions, PairingConnection, connect, enroll};
 use voidwire_core::endpoint::BindMode;
 use voidwire_core::home::load_or_create_server_key;
 use voidwire_core::link::{Link, RelayEntry};
@@ -176,6 +176,14 @@ fn ca() -> Option<CaTlsConfig> {
     Some(CaTlsConfig::insecure_skip_verify())
 }
 
+/// Client options that trust the in-process relay.
+fn options() -> ClientOptions {
+    ClientOptions {
+        ca_tls_config: ca(),
+        ..ClientOptions::default()
+    }
+}
+
 /// Checks `ready` got the harness's `web` caps, then closes it.
 async fn assert_ready(ready: PairingConnection) {
     // why: literals from the harness and the design: web is capped at
@@ -191,7 +199,7 @@ async fn a_link_enrolls_once_and_the_saved_pairing_then_gets_ready() {
     let h = Harness::start().await;
     let client = tempfile::tempdir().unwrap();
 
-    let ready = within("enroll", enroll(client.path(), &h.link, ca()))
+    let ready = within("enroll", enroll(client.path(), &h.link, &options()))
         .await
         .unwrap();
 
@@ -209,7 +217,9 @@ async fn a_link_enrolls_once_and_the_saved_pairing_then_gets_ready() {
     assert_eq!(saved.relays, h.link.relays);
     assert_eq!(saved.label.as_deref(), Some("laptop"));
     assert!(saved.created_at > 1_700_000_000, "{}", saved.created_at);
-    let ready = within("connect", connect(&saved, ca())).await.unwrap();
+    let ready = within("connect", connect(&saved, &options()))
+        .await
+        .unwrap();
     assert_ready(ready).await;
 }
 
@@ -217,11 +227,11 @@ async fn a_link_enrolls_once_and_the_saved_pairing_then_gets_ready() {
 async fn the_same_link_from_a_fresh_home_fails_with_auth_failed() {
     let h = Harness::start().await;
     let first = tempfile::tempdir().unwrap();
-    let ready = within("enroll", enroll(first.path(), &h.link, ca())).await;
+    let ready = within("enroll", enroll(first.path(), &h.link, &options())).await;
     within("close", ready.unwrap().endpoint.close()).await;
     let fresh = tempfile::tempdir().unwrap();
 
-    let err = within("enroll again", enroll(fresh.path(), &h.link, ca()))
+    let err = within("enroll again", enroll(fresh.path(), &h.link, &options()))
         .await
         .unwrap_err();
 
@@ -241,7 +251,7 @@ async fn a_link_naming_another_tunnel_fails_with_auth_failed() {
         ..h.link.clone()
     };
 
-    let err = within("enroll", enroll(client.path(), &link, ca()))
+    let err = within("enroll", enroll(client.path(), &link, &options()))
         .await
         .unwrap_err();
 
@@ -254,14 +264,14 @@ async fn a_link_naming_another_tunnel_fails_with_auth_failed() {
 async fn an_existing_pairing_for_the_server_and_tunnel_is_reused() {
     let h = Harness::start().await;
     let client = tempfile::tempdir().unwrap();
-    let first = within("enroll", enroll(client.path(), &h.link, ca()))
+    let first = within("enroll", enroll(client.path(), &h.link, &options()))
         .await
         .unwrap();
     let key = first.pairing.secret_key.public();
     within("close", first.endpoint.close()).await;
 
     // The link is used up, so only the saved pairing can get `ready`.
-    let again = within("enroll again", enroll(client.path(), &h.link, ca()))
+    let again = within("enroll again", enroll(client.path(), &h.link, &options()))
         .await
         .unwrap();
 

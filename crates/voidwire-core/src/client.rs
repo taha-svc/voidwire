@@ -50,6 +50,30 @@ pub enum ClientError {
     Unexpected(Box<ControlMessage>),
 }
 
+/// Client endpoint settings for [`enroll`], [`connect`] and
+/// [`crate::listener::listen`].
+#[derive(Debug, Clone)]
+pub struct ClientOptions {
+    /// `--relay-only`: no IP transports, so no peer learns our addresses.
+    pub relay_only: bool,
+    /// `--bind`.
+    pub bind: BindMode,
+    /// Roots for the relay's TLS certificate; `None` keeps iroh's default.
+    pub ca_tls_config: Option<CaTlsConfig>,
+}
+
+impl Default for ClientOptions {
+    /// The design's defaults for `connect`: not relay-only, `--bind all`,
+    /// iroh's TLS roots.
+    fn default() -> Self {
+        Self {
+            relay_only: false,
+            bind: BindMode::All,
+            ca_tls_config: None,
+        }
+    }
+}
+
 /// A pairing's connection after `ready`. Close `endpoint` when done.
 #[derive(Debug)]
 pub struct PairingConnection {
@@ -73,10 +97,10 @@ pub struct PairingConnection {
 pub async fn enroll(
     home: &Path,
     link: &Link,
-    ca_tls_config: Option<CaTlsConfig>,
+    options: &ClientOptions,
 ) -> Result<PairingConnection, ClientError> {
     if let Some(pairing) = pairings::find(home, &link.server, &link.tunnel)? {
-        return connect(&pairing, ca_tls_config).await;
+        return connect(&pairing, options).await;
     }
     let enrollment = enrollment_key(&link.code, &link.server);
     let secret_key = SecretKey::generate();
@@ -100,7 +124,7 @@ pub async fn enroll(
         secret_key,
         created_at: now(),
     };
-    let endpoint = bind(enrollment, &link.relays, ca_tls_config.clone()).await?;
+    let endpoint = bind(enrollment, &link.relays, options).await?;
     let saved = match open_control(&endpoint, link.server, &link.relays, &request).await {
         Ok((conn, _control, ControlMessage::Enrolled)) => {
             // why: saved before anything else, since the server has pinned the key.
@@ -113,15 +137,15 @@ pub async fn enroll(
     };
     endpoint.close().await;
     saved?;
-    connect(&pairing, ca_tls_config).await
+    connect(&pairing, options).await
 }
 
 /// Connects with `pairing` and opens its tunnel: `hello`, then `ready`.
 pub async fn connect(
     pairing: &Pairing,
-    ca_tls_config: Option<CaTlsConfig>,
+    options: &ClientOptions,
 ) -> Result<PairingConnection, ClientError> {
-    let endpoint = bind(pairing.secret_key.clone(), &pairing.relays, ca_tls_config).await?;
+    let endpoint = bind(pairing.secret_key.clone(), &pairing.relays, options).await?;
     let hello = ControlMessage::Hello {
         v: PROTOCOL_VERSION,
         tunnel: pairing.tunnel.clone(),
@@ -156,17 +180,16 @@ pub async fn connect(
 async fn bind(
     secret_key: SecretKey,
     relays: &[RelayEntry],
-    ca_tls_config: Option<CaTlsConfig>,
+    options: &ClientOptions,
 ) -> Result<Endpoint, ClientError> {
     let options = EndpointOptions {
         relays: relay_map(relays),
         secret_key,
         alpns: vec![],
-        relay_only: false,
-        // why: the design's default for `connect`.
-        bind: BindMode::All,
+        relay_only: options.relay_only,
+        bind: options.bind,
         portmap: false,
-        ca_tls_config,
+        ca_tls_config: options.ca_tls_config.clone(),
     };
     Ok(endpoint::builder(options).await?.bind().await?)
 }
