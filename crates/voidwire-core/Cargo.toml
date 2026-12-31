@@ -1,0 +1,32 @@
+[package]
+name = "voidwire-core"
+description = "voidwire protocol v2: end-to-end encrypted TCP tunnels over iroh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+iroh.workspace = true
+iroh-relay.workspace = true
+netwatch.workspace = true
+n0-future.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+hkdf.workspace = true
+sha2.workspace = true
+rand.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+# test-utils: in-process relay and CaTlsConfig::insecure_skip_verify for tests.
+iroh = { workspace = true, features = ["test-utils"] }
+iroh-relay = { workspace = true, features = ["test-utils", "server"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

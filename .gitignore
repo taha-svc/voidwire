@@ -5,3 +5,5 @@ dist/
 *.sqlite
 *.sqlite.lock
 *.sqlite.tmp-*
+/target/
+.worktrees/
