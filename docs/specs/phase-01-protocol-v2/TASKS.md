@@ -163,7 +163,7 @@ Paths below are relative to the repo root. Core code lives in
   direction, the target resetting (code 2), the target down (code 1), an
   unknown kind (code 4). A capped tunnel runs at its cap. 200 parallel
   streams complete.
-- **Depends on:** T5, T10, T11. **Estimate:** M. **Status:** todo
+- **Depends on:** T5, T10, T11. **Estimate:** M. **Status:** done
 
 ### T13. Revoke live devices
 
@@ -172,7 +172,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Requirements:** R2. **Design:** Enrollment, devices and revocation.
 - **Acceptance:** A revoke from another process closes a live connection
   within 2 s, and its reconnect is rejected in the hook.
-- **Depends on:** T10. **Estimate:** S. **Status:** todo
+- **Depends on:** T10. **Estimate:** S. **Status:** done
 
 ## Client
 
@@ -188,7 +188,7 @@ Paths below are relative to the repo root. Core code lives in
   and the pairing works afterwards. Using the same link again fails with
   `auth_failed`. An existing pairing for the same server and tunnel is reused
   instead of enrolling again.
-- **Depends on:** T2, T3, T10. **Estimate:** M. **Status:** todo
+- **Depends on:** T2, T3, T10. **Estimate:** M. **Status:** done
 
 ### T15. Run the client listener
 
