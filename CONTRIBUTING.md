@@ -141,3 +141,38 @@ need a reason in the pull request.
 
 By contributing, you agree that your contributions are licensed under the
 Apache License 2.0, the same license as the project (see `LICENSE`).
+
+## Releasing
+
+A `v<version>` tag on `main` starts `.github/workflows/release.yml`.
+
+1. Set `version` in `[workspace.package]` in `Cargo.toml`, run `cargo build`
+   so `Cargo.lock` follows, and give the "Unreleased" entries in
+   `CHANGELOG.md` a `## [<version>] - <date>` heading. Merge that to `main`.
+2. Tag that commit and push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
+
+The workflow stops if the tag doesn't match the workspace version. It builds
+static (musl) binaries for x86_64 and aarch64 Linux and both macOS targets,
+and makes the GitHub release, with that CHANGELOG section as the notes and
+these assets:
+
+- `voidwire-<version>-<target>.tar.gz`: `voidwire`, `vw`, `LICENSE`, `NOTICE`
+  and `README.md` in a `voidwire-<version>-<target>/` directory
+- `SHA256SUMS` for the four tarballs
+- `voidwire.rb`, the Homebrew formula from `scripts/homebrew-formula.sh`
+- `voidwire-<version>.tgz`, the npm package from `npm/prepare.mjs` and
+  `npm pack`
+
+It also pushes `ghcr.io/taha-svc/voidwire:<version>` and `:latest`
+(linux/amd64 and linux/arm64), which the root `Dockerfile` makes from the two
+Linux binaries.
+
+Two steps are left to do by hand:
+
+- Homebrew: copy `voidwire.rb` to `Formula/voidwire.rb` in
+  `taha-svc/homebrew-voidwire` and push it.
+- npm: `npm publish voidwire-<version>.tgz` (npm asks for approval in the
+  browser).
+
+GHCR packages start out private: after the first release, make the `voidwire`
+package public in its settings.
