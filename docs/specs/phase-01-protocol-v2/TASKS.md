@@ -283,8 +283,7 @@ Paths below are relative to the repo root. Core code lives in
   spike client (`spikes/iroh-tcp`) connects through. `/metrics` isn't
   reachable from outside. A configured limit holds (the spike's 10 Mbit/s
   check).
-- **Depends on:** T1. **Estimate:** M. **Status:** done locally (manual cert, spike client through it, rx limit, metrics private). VPS check pending: SSH to the test VPS is refused since 2026-12-31.
-
+- **Depends on:** T1. **Estimate:** M. **Status:** done. Local: manual cert, spike client through it, rx limit, metrics private. VPS (2026-12-31, as `taha` without sudo, so ports 8080/8443 and a self-signed cert): healthz reachable, `/metrics` not reachable from outside, relayed transfer at the 1.25 MB/s cap (9.7 Mbit/s down, 9.5 up). Let's Encrypt is untested: it needs ports 80/443, so root.
 ### T23. Run end-to-end tests in CI
 
 - **Description:** Rust integration tests that start a relay, `voidwire serve`
