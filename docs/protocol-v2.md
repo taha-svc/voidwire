@@ -376,6 +376,7 @@ prefer public and LAN addresses over the rest (open question 2).
 |---|---|---|---|
 | Path idle timeout | 5 s | 15 s | with 15 s, a dead direct path stalled transfers for about 16 s; tuned, about 4 to 6 s |
 | Path keepalive | 2 s | 5 s | must be well under the idle timeout |
+| Connection idle timeout | 15 s | 30 s | after a hard kill the relay path is the last open path, so only this closes the connection; at 30 s a client couldn't reconnect for half a minute (found by the e2e test). 15 s still rides out a relay reconnect |
 | Concurrent bidirectional streams | 1024 | 100 | browsers open many connections at once; the spike hit 100 |
 | Unidirectional streams | 0 | 100 | unused |
 
