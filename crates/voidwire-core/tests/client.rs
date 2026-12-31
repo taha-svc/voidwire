@@ -7,6 +7,7 @@ use std::time::Duration;
 use iroh::{EndpointId, SecretKey, test_utils::run_relay_server, tls::CaTlsConfig};
 use voidwire_core::client::{ClientError, ClientOptions, PairingConnection, connect, enroll};
 use voidwire_core::endpoint::BindMode;
+use voidwire_core::enroll::device_id;
 use voidwire_core::home::load_or_create_server_key;
 use voidwire_core::link::{Link, RelayEntry};
 use voidwire_core::pairings::{Pairing, default_client_home, find, save};
@@ -280,4 +281,74 @@ async fn an_existing_pairing_for_the_server_and_tunnel_is_reused() {
     let devices = h.store().devices("web").unwrap();
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].key, key);
+}
+
+#[tokio::test]
+async fn a_revoked_device_pairs_again_from_the_same_home_with_a_new_link() {
+    let h = Harness::start().await;
+    let client = tempfile::tempdir().unwrap();
+    let first = within("enroll", enroll(client.path(), &h.link, &options()))
+        .await
+        .unwrap();
+    let old_key = first.pairing.secret_key.public();
+    let mut store = h.store();
+    let new_link = mint_link(
+        &mut store,
+        h.link.server,
+        h.link.relays.clone(),
+        "web",
+        Duration::from_secs(600),
+        Some("laptop".into()),
+    )
+    .unwrap();
+    store.revoke("web", &device_id(&old_key)).unwrap();
+    // why: the revoke closing this connection shows the server has loaded
+    // the revoke, and the new link minted before it.
+    within("revoked close", first.conn.closed()).await;
+    within("close", first.endpoint.close()).await;
+
+    let again = within("enroll again", enroll(client.path(), &new_link, &options()))
+        .await
+        .unwrap();
+
+    let new_key = again.pairing.secret_key.public();
+    assert_ne!(new_key, old_key);
+    assert_ready(again).await;
+    let saved = find(client.path(), &h.link.server, "web").unwrap().unwrap();
+    assert_eq!(saved.secret_key.public(), new_key);
+    let devices = h.store().devices("web").unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].key, new_key);
+}
+
+#[tokio::test]
+async fn a_saved_pairing_takes_the_relays_of_the_link() {
+    let h = Harness::start().await;
+    let client = tempfile::tempdir().unwrap();
+    let first = within("enroll", enroll(client.path(), &h.link, &options()))
+        .await
+        .unwrap();
+    let key = first.pairing.secret_key.public();
+    within("close", first.endpoint.close()).await;
+    let stale = Pairing {
+        relays: vec![RelayEntry {
+            url: "https://old-relay.invalid".parse().unwrap(),
+            quic_port: 7842,
+        }],
+        ..first.pairing
+    };
+    save(client.path(), &stale).unwrap();
+
+    // The link is used up, so only the saved pairing, on the link's relays,
+    // can get `ready`.
+    let again = within("enroll again", enroll(client.path(), &h.link, &options()))
+        .await
+        .unwrap();
+
+    assert_eq!(again.pairing.secret_key.public(), key);
+    assert_ready(again).await;
+    let saved = find(client.path(), &h.link.server, "web").unwrap().unwrap();
+    assert_eq!(saved.secret_key.public(), key);
+    assert_eq!(saved.relays, h.link.relays);
+    assert_eq!(h.store().devices("web").unwrap().len(), 1);
 }

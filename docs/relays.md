@@ -18,8 +18,8 @@ formats.
 
 Several `--relay` flags (or commas in `$VOIDWIRE_RELAY`) give the server, and
 so its links, a fallback list. Each client keeps the relays from the link it
-paired with. A device paired before a relay change keeps the old list, and
-`connect` reuses that pairing even when given a new link.
+paired with. A device paired before a relay change keeps the old list until
+`connect` is given a link with the new one.
 
 voidwire expects each relay's QUIC address discovery on UDP port 7842, the
 iroh-relay default. The link format can name another port, but the CLI has no

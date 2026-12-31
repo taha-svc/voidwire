@@ -125,10 +125,9 @@ about 2 s and refuses it from then on.
 | `-n`, `--name T` | Tunnel name |
 | `--device ID` | Device id, as `devices` and the client's `whoami` list it |
 
-The revoked client keeps its saved pairing. `connect` reuses a saved pairing
-for the same server and tunnel even when given a new link, so a revoked device
-can't pair again from the same client home. Use another `--client-home` for
-the new pairing.
+The revoked client keeps its saved pairing until it pairs again: given a new
+link, `connect` finds the saved pairing refused, enrolls with the link and
+replaces the pairing in the same client home.
 
 ### status
 
@@ -226,7 +225,8 @@ and the next local connection reconnects.
 The argument is a pairing link or the tunnel name of a saved pairing:
 
 - **A link.** If the client home already has a pairing for that server and
-  tunnel, `connect` uses it and leaves the link unused. Otherwise it enrolls:
+  tunnel, `connect` saves the link's relays in it and uses it, leaving the
+  link unused. If there is none, or the server refuses it, `connect` enrolls:
   it makes a new key for this pairing, has the server pin it, and saves the
   pairing in `pairings.json`. A link minted moments ago can be refused while
   the server loads it, so `connect` retries for 2 s.
