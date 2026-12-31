@@ -13,7 +13,7 @@ use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdout};
 use tokio::time::{Instant, sleep, timeout};
 use voidwire_cli::relay_choice::choose_relays;
-use voidwire_core::client::{ClientError, PairingConnection, enroll};
+use voidwire_core::client::{ClientError, ClientOptions, PairingConnection, enroll};
 use voidwire_core::enroll::device_id;
 use voidwire_core::home::lock_server;
 use voidwire_core::link::Link;
@@ -398,7 +398,12 @@ async fn enroll_with(link: &Link) -> PairingConnection {
     let client = tempfile::tempdir().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        match within("enroll", enroll(client.path(), link, None)).await {
+        match within(
+            "enroll",
+            enroll(client.path(), link, &ClientOptions::default()),
+        )
+        .await
+        {
             Ok(ready) => return ready,
             // why: serve reloads keys that another process added every 500 ms.
             Err(ClientError::AuthFailed) if Instant::now() < deadline => {
