@@ -3,7 +3,8 @@
 use std::fmt;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use iroh::{EndpointId, RelayUrl};
+use iroh::{EndpointId, RelayConfig, RelayMap, RelayUrl};
+use iroh_relay::RelayQuicConfig;
 use serde::{Deserialize, Serialize};
 
 const SCHEME: &str = "voidwire://";
@@ -166,6 +167,14 @@ impl RelayEntry {
             quic_port: DEFAULT_QUIC_PORT,
         })
     }
+}
+
+/// The iroh relay map for `entries`, each with its QUIC address discovery port.
+pub fn relay_map(entries: &[RelayEntry]) -> RelayMap {
+    entries
+        .iter()
+        .map(|e| RelayConfig::new(e.url.clone(), Some(RelayQuicConfig::new(e.quic_port))))
+        .collect()
 }
 
 /// Parses a relay URL that is https, or http on a loopback or private host.
@@ -335,6 +344,26 @@ mod tests {
             !debug.contains("code") && !debug.contains("7, 7"),
             "{debug}"
         );
+    }
+
+    #[test]
+    fn relay_map_keeps_each_relays_quic_port() {
+        let entries = [
+            RelayEntry {
+                url: "https://relay.example.com".parse().unwrap(),
+                quic_port: 7842,
+            },
+            RelayEntry {
+                url: "http://192.168.1.5:3340".parse().unwrap(),
+                quic_port: 9000,
+            },
+        ];
+        let map = relay_map(&entries);
+        assert_eq!(map.len(), 2);
+        for (entry, port) in entries.iter().zip([7842, 9000]) {
+            let config = map.get(&entry.url).unwrap();
+            assert_eq!(config.quic.as_ref().map(|q| q.port), Some(port));
+        }
     }
 
     #[test]
