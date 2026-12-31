@@ -7,6 +7,10 @@ name: Release
 # and the formula in taha-svc/homebrew-voidwire. A push that doesn't change
 # the version releases nothing. Every publish step skips what is already
 # published, so a failed run can be re-run from the Actions tab.
+#
+# Only main releases. The jobs that publish run in the `release` environment,
+# which only main can deploy to and which holds HOMEBREW_TAP_DEPLOY_KEY; npm
+# trusts this workflow only in that environment (CONTRIBUTING.md, Releasing).
 on:
   push:
     branches: [main]
@@ -35,6 +39,14 @@ jobs:
       - uses: actions/checkout@v7
       - id: plan
         run: |
+          # why: workflow_dispatch can start this from any branch or tag. The
+          # `release` environment refuses other refs even if a branch edits
+          # this check away; the check makes such a run a clean no-op.
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::releases run from main only; $GITHUB_REF releases nothing"
+            exit 0
+          fi
           version=$(cargo metadata --no-deps --format-version 1 |
             jq -r '.packages[] | select(.name == "voidwire") | .version')
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -79,9 +91,14 @@ jobs:
       - uses: actions/checkout@v7
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.targets }}
+      # why: rustup is on every runner image, so the compiler for the release
+      # binaries comes straight from it, not through a third-party action.
+      - name: Rust toolchain
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          rustup toolchain install stable --profile minimal --target "$TARGETS" --no-self-update
+          rustup default stable
       - name: Build and package
         env:
           VERSION: ${{ needs.plan.outputs.version }}
@@ -111,8 +128,24 @@ jobs:
             dir="voidwire-$VERSION-$target"
             mkdir -p "dist/$dir"
             cp "$bin/voidwire" "$bin/vw" LICENSE NOTICE README.md "dist/$dir/"
-            tar -C dist -czf "dist/$dir.tar.gz" "$dir"
-            tar -tzvf "dist/$dir.tar.gz"
+            # why: tar records the runner's uid and gid, and a tar run as root
+            # (a sudo `npm install -g`) restores them, so the files would
+            # belong to whoever has that uid there. Record root instead.
+            if [[ $target == *-linux-musl ]]; then
+              tar --owner=0 --group=0 --numeric-owner -C dist -czf "dist/$dir.tar.gz" "$dir"
+            else
+              # macOS tar is bsdtar.
+              tar --uid 0 --gid 0 -C dist -czf "dist/$dir.tar.gz" "$dir"
+            fi
+            listing=$(tar --numeric-owner -tvzf "dist/$dir.tar.gz")
+            echo "$listing"
+            # GNU tar lists "uid/gid" in column 2; bsdtar has the link count
+            # there and the uid and gid in columns 3 and 4.
+            owners=$(awk '{ if ($2 ~ /\//) print $2; else print $3 "/" $4 }' <<< "$listing" | sort -u)
+            if [ "$owners" != 0/0 ]; then
+              echo "::error::$dir.tar.gz has entries owned by ${owners//$'\n'/, }, not 0/0"
+              exit 1
+            fi
           done
       - uses: actions/upload-artifact@v7
         with:
@@ -122,6 +155,7 @@ jobs:
 
   release:
     needs: [plan, build]
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -211,6 +245,7 @@ jobs:
 
   image:
     needs: [plan, build]
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -251,6 +286,7 @@ jobs:
 
   npm:
     needs: [plan, release]
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -258,7 +294,8 @@ jobs:
       # npm trusted publishing: npm trades this OIDC token for a one-time
       # publish token, so the repo holds no npm secret. The trust is set up
       # once on npmjs.com (or `npm trust github voidwire --file release.yml
-      # --repo taha-svc/voidwire --allow-publish`).
+      # --repo taha-svc/voidwire --env release --allow-publish`), and npm
+      # accepts the token only from a job in the `release` environment.
       id-token: write
     env:
       VERSION: ${{ needs.plan.outputs.version }}
@@ -283,6 +320,7 @@ jobs:
 
   homebrew:
     needs: [plan, release]
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
