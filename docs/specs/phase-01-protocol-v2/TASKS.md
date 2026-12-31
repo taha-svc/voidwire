@@ -294,7 +294,7 @@ Paths below are relative to the repo root. Core code lives in
   reproduces the spike's matrix: cone/cone direct, symmetric relayed, the
   leak test and the 40-candidate case, and T16's server renumber (direct
   again within 10 s).
-- **Depends on:** T19, T22. **Estimate:** M. **Status:** todo
+- **Depends on:** T19, T22. **Estimate:** M. **Status:** done
 
 ### T24. Rewrite the docs for v2
 
@@ -305,7 +305,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Acceptance:** Every command and flag in the CLI has a doc entry. The
   security model lists what each party learns, from the design's table.
   Mermaid diagrams render.
-- **Depends on:** T18, T19, T22. **Estimate:** M. **Status:** todo
+- **Depends on:** T18, T19, T22. **Estimate:** M. **Status:** done
 
 ### T25. Ship binaries and installers
 
@@ -318,7 +318,7 @@ Paths below are relative to the repo root. Core code lives in
   voidwire` and `brew install` both give a working `voidwire --version`. The
   TypeScript sources and `@getpaseo/*` dependencies are removed in the
   release commit, and NOTICE is updated.
-- **Depends on:** T23, T24. **Estimate:** L. **Status:** todo
+- **Depends on:** T23, T24, T27, T28, T29, T30. **Estimate:** L. **Status:** todo
 
 ### T26. File the iroh upstream issue
 
@@ -329,6 +329,46 @@ Paths below are relative to the repo root. Core code lives in
 - **Acceptance:** The issue is filed, with the lab steps to reproduce, and
   linked from the design doc.
 - **Depends on:** none. **Estimate:** S. **Status:** in-progress (draft awaits approval before posting)
+
+## Follow-ups found in review
+
+### T27. Re-pair from a new link and pick up its relays
+
+- **Description:** `connect <link>` reuses a saved pairing for the same server
+  and tunnel. If that pairing is refused (revoked), enroll with the new link
+  and replace it. A saved pairing also takes the relays of a newer link.
+- **Requirements:** R1, R2. **Design:** Enrollment, devices and revocation.
+- **Acceptance:** A revoked device pairs again from the same client home with
+  a new link. A link with a different relay list updates the saved pairing.
+  An old, used link with a working pairing still connects without enrolling.
+- **Depends on:** T19. **Estimate:** S. **Status:** todo
+
+### T28. Apply changed caps to live tunnels
+
+- **Description:** The server updates a tunnel's buckets when the store
+  changes, not only when the next connection says hello.
+- **Requirements:** R6. **Design:** Bandwidth caps.
+- **Acceptance:** `serve --port N --name T --bandwidth R` while a tunnel is
+  busy changes its rate within 2 s, with no new connection.
+- **Depends on:** T12. **Estimate:** S. **Status:** todo
+
+### T29. Pass serve's privacy flags through `service`
+
+- **Description:** `voidwire service` takes `--relay-only`, `--bind` and
+  `--portmap` and puts them in the unit's command line.
+- **Requirements:** R8, R10. **Design:** Paths and privacy.
+- **Acceptance:** Snapshot tests show the flags in both unit formats, and
+  nothing when they're not given.
+- **Depends on:** T20. **Estimate:** S. **Status:** todo
+
+### T30. Update CONTRIBUTING and SECURITY for v2
+
+- **Description:** Development setup, tests (cargo, the NAT lab) and the
+  security-sensitive areas for the Rust code.
+- **Requirements:** R13. **Design:** Implementation plan.
+- **Acceptance:** No 0.1-only instructions remain, except where marked as
+  0.1. Unslop scanners pass.
+- **Depends on:** T24. **Estimate:** S. **Status:** todo
 
 ## Not in this phase
 
@@ -370,6 +410,10 @@ Paths below are relative to the repo root. Core code lives in
 | T24 | T18, T19, T22 | T25 | M | docs |
 | T25 | T23, T24 | none | L | infra |
 | T26 | none | none | S | docs |
+| T27 | T19 | none | S | client |
+| T28 | T12 | none | S | server |
+| T29 | T20 | none | S | cli |
+| T30 | T24 | none | S | docs |
 
 ## Parallel workgroups
 
@@ -387,7 +431,8 @@ Paths below are relative to the repo root. Core code lives in
 | After **T15, T18** | `T19` (`crates/voidwire/src/cmd/client.rs`) |
 | After **T18** | `T20` (`service.rs`) ∥ `T21` (`migrate.rs`); both add one command to the CLI's command list, a one-line merge |
 | After **T18, T19, T22** | `T23` (`crates/voidwire/tests/`, `.github/workflows/nat-lab.yml`) ∥ `T24` (`README.md`, `docs/`) |
-| After **T23, T24** | `T25` (`.github/workflows/release.yml`, `package.json`, `Formula/`) |
+| After **T23, T24** | `T27` (`client.rs`, `client_commands.rs`) ∥ `T28` (`server.rs`) ∥ `T29` (`service.rs`) ∥ `T30` (`CONTRIBUTING.md`, `SECURITY.md`) |
+| After **T27 to T30** | `T25` (`.github/workflows/release.yml`, `package.json`, `Formula/`) |
 
 T10 leaves the integration points the next gate needs: `TunnelCtx`, a
 `streams::serve_stream` stub that T12 fills in, and a registry of live
