@@ -91,7 +91,7 @@ up() {
   ex -d $P-relay sh -c "$SPIKE relay --host 10.99.0.10 $rxarg > /tmp/relay.log 2>&1"
   ex -d $P-peer-a sh -c "$SPIKE sink --listen 127.0.0.1:9000 > /tmp/sink.log 2>&1"
   sleep 1
-  ex -d -e SPIKE_PATH_IDLE_MS=${SPIKE_PATH_IDLE_MS:-} -e SPIKE_PATH_KEEPALIVE_MS=${SPIKE_PATH_KEEPALIVE_MS:-} ${SERVER_RELAY_ONLY:+-e SPIKE_RELAY_ONLY=1} $P-peer-a sh -c "$SPIKE serve --relay $RELAY_URL --target 127.0.0.1:9000 > /tmp/serve.log 2>&1"
+  ex -d -e SPIKE_PATH_IDLE_MS=${SPIKE_PATH_IDLE_MS:-} -e SPIKE_PATH_KEEPALIVE_MS=${SPIKE_PATH_KEEPALIVE_MS:-} ${SERVER_RELAY_ONLY:+-e SPIKE_RELAY_ONLY=1} ${SPIKE_REJECT:+-e SPIKE_REJECT=$SPIKE_REJECT} ${SPIKE_REJECT_DELAY_MS:+-e SPIKE_REJECT_DELAY_MS=$SPIKE_REJECT_DELAY_MS} $P-peer-a sh -c "$SPIKE serve --relay $RELAY_URL --target 127.0.0.1:9000 > /tmp/serve.log 2>&1"
   for _ in $(seq 1 50); do
     if ex $P-peer-a grep -q "serving" /tmp/serve.log 2>/dev/null; then break; fi
     sleep 0.2
@@ -189,6 +189,23 @@ parallel() {
   ex $P-peer-b sh -c "grep -oE '= [0-9.]+ Mbit' /tmp/par.out | awk '{print \$2}' | sort -n | awk '{a[NR]=\$1} END {print \"per-conn Mbit/s min=\" a[1] \" median=\" a[int(NR/2)+1] \" max=\" a[NR]}'"
 }
 
+# An unenrolled stranger who knows the server id and relay connects once.
+# Reports what it learned, and every packet the server's NAT (10.99.0.2) or LAN
+# address (10.10.1.10) sent toward the stranger's NAT outside the relay.
+leak() {
+  local wan_b
+  wan_b=$(ex $P-nat-b sh -c "ip -o -4 addr show | awk '/ 10\.99\.0\./{print \$2}'")
+  ex -d $P-nat-b sh -c "timeout 10 tcpdump -nli $wan_b -w /tmp/leak.pcap 'udp and (src host 10.99.0.2 or dst host 10.99.0.2 or host 10.10.1.10)' 2>/dev/null"
+  sleep 1
+  ex -e RUST_LOG=error $P-peer-b $SPIKE leak --relay $RELAY_URL --server "$(server_id)" --wait-ms 3000
+  sleep 6
+  local n_in n_out
+  n_in=$(ex $P-nat-b sh -c "tcpdump -nr /tmp/leak.pcap 'src host 10.99.0.2' 2>/dev/null | wc -l")
+  n_out=$(ex $P-nat-b sh -c "tcpdump -nr /tmp/leak.pcap 'dst host 10.99.0.2 or host 10.10.1.10' 2>/dev/null | wc -l")
+  echo "{\"udp_from_server_nat\": $n_in, \"udp_to_server_addrs\": $n_out}"
+  ex $P-peer-a grep -E "rejected|refused|connection" /tmp/serve.log | tail -2 | sed -E 's/^.*INFO iroh_tcp_spike: /  server log: /'
+}
+
 cmd=${1:-}; shift || true
 case $cmd in
   up) up "$@" ;;
@@ -199,5 +216,6 @@ case $cmd in
   client) start_client ;;
   roam) roam "$@" ;;
   parallel) parallel "$@" ;;
+  leak) leak ;;
   *) sed -n 2,20p "$0"; exit 1 ;;
 esac

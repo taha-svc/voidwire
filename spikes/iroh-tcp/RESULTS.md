@@ -149,6 +149,31 @@ elsewhere: an SNAT rule so the relay on the same host sees the NAT's address,
 and an `/etc/netns/lan/hosts` file, because the host's `/etc/hosts` maps its
 own name to 127.0.1.1.
 
+## Address leak test (open question 1 of protocol v2)
+
+Does a stranger who knows only the server id and the relay learn the server's
+addresses when the server rejects it? Lab, port-preserving NATs, 100 ms relay
+round trip. `lab.sh leak` runs one stranger (`iroh-tcp-spike leak`), lists
+what its endpoint learned (`Endpoint::remote_info`), and captures UDP at the
+stranger's NAT. The server runs with `SPIKE_REJECT=incoming|hook|app` and
+`SPIKE_REJECT_DELAY_MS`.
+
+| Server rejects | Trials | Learned the address | Packets from the server's NAT | Packets to it |
+|---|---|---|---|---|
+| before the handshake (`Incoming::refuse`) | 2 | no | 0 | 0 |
+| in `after_handshake`, at once | 10 | no | 0 | 0 |
+| in `after_handshake`, after 50 ms | 2 | yes | 2 | 3 |
+| after a 200 ms wait, like reading a hello | 2 | yes | 17 | 18 |
+| never (accepts) | 2 | yes | 31 | 29 |
+| never, server relay-only | 2 | no | 0 | 0 |
+
+At 50 ms `remote_info` showed nothing, because the path never opened, but the
+stranger sent packets to the server's public address, so it had learned it.
+The packet counts are the better evidence. The timing decides the result, not
+where the rejection happens. iroh queues the server's candidates when it
+registers the connection, before the hook runs, and its docs warn that a
+rejected peer may already have them.
+
 ## Not covered
 
 - A second real network (a phone hotspot or another home). The far side of

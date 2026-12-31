@@ -84,6 +84,17 @@ enum Cmd {
         #[arg(long)]
         listen: SocketAddr,
     },
+    /// Connect as an unenrolled stranger and report which server addresses we learn.
+    Leak {
+        #[arg(long)]
+        relay: RelayUrl,
+        #[arg(long, default_value_t = 7842)]
+        relay_quic_port: u16,
+        #[arg(long)]
+        server: EndpointId,
+        #[arg(long, default_value_t = 5000)]
+        wait_ms: u64,
+    },
     Blast {
         #[arg(long)]
         to: SocketAddr,
@@ -110,6 +121,7 @@ async fn main() -> Result<()> {
             connect(relay, relay_quic_port, server, listen).await
         }
         Cmd::Sink { listen } => sink(listen).await,
+        Cmd::Leak { relay, relay_quic_port, server, wait_ms } => leak(relay, relay_quic_port, server, wait_ms).await,
         Cmd::Blast { to, down, mib } => blast(to, down, mib).await,
     }
 }
@@ -171,6 +183,12 @@ async fn endpoint(relay: RelayUrl, quic_port: u16, key: Option<SecretKey>, alpn:
     }
     if alpn {
         b = b.alpns(vec![ALPN.to_vec()]);
+    }
+    // SPIKE_REJECT=hook: reject every peer in after_handshake, the earliest point
+    // where the peer's endpoint id is known.
+    if alpn && std::env::var("SPIKE_REJECT").as_deref() == Ok("hook") {
+        info!("rejecting every peer in after_handshake");
+        b = b.hooks(RejectAll);
     }
     // SPIKE_NO_PORTMAP: no UPnP/PCP/NAT-PMP, so only hole punching can open a direct path.
     if std::env::var("SPIKE_NO_PORTMAP").is_ok() {
@@ -238,7 +256,14 @@ fn report_selected(conn: &Connection, started: Instant, side: &str) {
 async fn serve(relay: RelayUrl, quic_port: u16, target: SocketAddr, key: Option<PathBuf>) -> Result<()> {
     let ep = endpoint(relay.clone(), quic_port, load_key(key)?, true).await?;
     info!(id = %ep.id(), %relay, "serving; give the client --server {}", ep.id());
+    let reject = std::env::var("SPIKE_REJECT").unwrap_or_default();
     while let Some(incoming) = ep.accept().await {
+        if reject == "incoming" {
+            info!(remote = ?incoming.remote_addr(), "refused before the handshake");
+            incoming.refuse();
+            continue;
+        }
+        let reject = reject.clone();
         tokio::spawn(async move {
             let started = Instant::now();
             let conn = match incoming.await {
@@ -246,6 +271,15 @@ async fn serve(relay: RelayUrl, quic_port: u16, target: SocketAddr, key: Option<
                 Err(e) => return warn!("handshake failed: {e:#}"),
             };
             info!(remote = %conn.remote_id(), "connection");
+            if reject == "app" {
+                // What voidwire's own auth check would do. SPIKE_REJECT_DELAY_MS models the
+                // time spent waiting for the hello on the control stream.
+                let delay = std::env::var("SPIKE_REJECT_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0u64);
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                info!(remote = %conn.remote_id(), delay_ms = delay, "rejected by the application");
+                conn.close(1u32.into(), b"auth_failed");
+                return;
+            }
             watch_paths(conn.clone(), started, "server");
             loop {
                 let (send, recv) = match conn.accept_bi().await {
@@ -297,6 +331,58 @@ async fn pipe(tcp: TcpStream, mut send: iroh::endpoint::SendStream, mut recv: ir
         tw.shutdown().await.ok();
     };
     tokio::join!(up, down);
+}
+
+#[derive(Debug, Clone)]
+struct RejectAll;
+
+impl iroh::endpoint::EndpointHooks for RejectAll {
+    async fn after_handshake(&self, conn: &Connection) -> iroh::endpoint::AfterHandshakeOutcome {
+        // SPIKE_REJECT_DELAY_MS models a slow admission check (a database query, say).
+        let delay = std::env::var("SPIKE_REJECT_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0u64);
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        info!(remote = %conn.remote_id(), delay_ms = delay, "rejected in after_handshake");
+        iroh::endpoint::AfterHandshakeOutcome::Reject { error_code: 1u32.into(), reason: b"auth_failed".to_vec() }
+    }
+}
+
+async fn leak(relay: RelayUrl, quic_port: u16, server: EndpointId, wait_ms: u64) -> Result<()> {
+    let ep = endpoint(relay.clone(), quic_port, None, false).await?;
+    let started = Instant::now();
+    let res = ep.connect(EndpointAddr::new(server).with_relay_url(relay), ALPN).await;
+    let connect = match &res {
+        Ok(_) => "ok".to_string(),
+        Err(e) => format!("error: {e}"),
+    };
+    let close = match &res {
+        Ok(conn) => {
+            let r = tokio::time::timeout(Duration::from_millis(wait_ms), conn.closed()).await;
+            match r {
+                Ok(reason) => format!("{reason}"),
+                Err(_) => "still open".to_string(),
+            }
+        }
+        Err(_) => "-".to_string(),
+    };
+    let connect_ms = started.elapsed().as_millis();
+    // Keep the endpoint alive a little longer, then list every address it learned.
+    let mut learned = std::collections::BTreeSet::new();
+    let until = Instant::now() + Duration::from_millis(wait_ms);
+    while Instant::now() < until {
+        if let Some(info) = ep.remote_info(server).await {
+            for a in info.addrs() {
+                learned.insert(format!("{:?}", a.addr()));
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let ips: Vec<&String> = learned.iter().filter(|a| a.starts_with("Ip(")).collect();
+    println!(
+        "{{\"connect\": {:?}, \"close\": {:?}, \"ms\": {}, \"learned\": {:?}, \"leaked_ips\": {}}}",
+        connect, close, connect_ms, learned, ips.len()
+    );
+    ep.close().await;
+    Ok(())
 }
 
 // ---------------------------------------------------------------- test target + load

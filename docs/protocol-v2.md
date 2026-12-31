@@ -117,7 +117,7 @@ voidwire://v2#<base64url(JSON)>
   "server": "<server endpoint id, 64 lowercase hex chars>",
   "relays": ["https://relay.example.com"],
   "tunnel": "web",
-  "code": "<32-byte single-use enrollment code, base64url>",
+  "code": "<32-byte single-use enrollment secret, base64url>",
   "label": "laptop"
 }
 ```
@@ -129,6 +129,8 @@ voidwire://v2#<base64url(JSON)>
 - The link carries no IP addresses. Endpoints exchange those through the relay
   each time they connect.
 - Everything sits after `#`, which browsers never send to a server.
+- The code never goes over the wire. The client derives a one-time
+  enrollment key from it (see [Enrollment](#enrollment-devices-and-revocation)).
 - Treat the link like a password until its code is used. After that, the
   server accepts only the client key it pinned.
 
@@ -147,9 +149,9 @@ sequenceDiagram
   C->>R: QUIC Initial for server id
   R->>S: forwarded
   S-->>C: TLS 1.3, both endpoint ids proven
+  S->>S: after_handshake: client id pinned or a live enrollment key? if not, reject
   Note over C,S: connection is up, still over the relay
-  C->>S: hello {tunnel, code?, label?} on the control stream
-  S->>S: pinned key? or valid code, consume it, pin key
+  C->>S: hello {tunnel} on the control stream
   S-->>C: ready {tunnel, bandwidth, max_streams}
   Note over C,S: hole punching runs alongside, and the path may switch to direct
   C->>S: one bidirectional stream per TCP connection
@@ -159,20 +161,28 @@ Messages:
 
 | Direction | Message | Meaning |
 |---|---|---|
-| client to server | `{"type": "hello", "v": 2, "tunnel": "web", "code": "...", "label": "laptop"}` | `code` and `label` only on first use |
+| client to server | `{"type": "hello", "v": 2, "tunnel": "web"}` | from a pinned key |
 | server to client | `{"type": "ready", "v": 2, "tunnel": "web", "bandwidth": 2097152, "max_streams": 1024}` | `bandwidth` is bytes per second per direction, or `null` |
+| client to server | `{"type": "enroll", "v": 2, "tunnel": "web", "key": "...", "sig": "...", "label": "laptop"}` | from an enrollment key: the pairing key to pin |
+| server to client | `{"type": "enrolled"}` | the pairing key is pinned; reconnect with it |
 | server to client | `{"type": "error", "code": "auth_failed"}` | any authentication failure, then close |
 | server to client | `{"type": "moved", "server": "...", "relays": [...]}` | the server key was rotated (see [Key rotation](#key-rotation)) |
 
 Rules:
 
-- The server checks the hello against the connection's authenticated client
-  id, `Connection::remote_id`. Nothing in the hello identifies the client.
-- One generic `auth_failed` covers an unknown key, a wrong tunnel, and a used,
-  expired or unknown code, as in 0.1.
-- The hello must arrive within 10 s of the handshake. The server keeps at most
-  64 connections that have not sent a hello and closes the oldest first, as in
-  0.1.
+- Admission happens in iroh's `after_handshake` hook, by the authenticated
+  client id alone. The hook accepts a pinned device key or a live enrollment
+  key and rejects everything else with code `1`. It decides from an in-memory
+  set, refreshed when the store changes, and never waits on I/O. A slow check
+  leaks the server's addresses (see [Who learns what](#who-learns-what)).
+- The control stream then checks that the key matches the tunnel it names.
+  Nothing in a message identifies the client; the connection's
+  `Connection::remote_id` does.
+- One generic `auth_failed` covers an unknown key, a wrong tunnel, and a used
+  or expired enrollment key, as in 0.1.
+- The `hello` or `enroll` must arrive within 10 s of the handshake. The
+  server keeps at most 64 connections that have not sent one and closes the
+  oldest first, as in 0.1.
 - The client opens data streams only after `ready`. The server resets any
   stream that arrives earlier.
 
@@ -198,12 +208,42 @@ are reserved, so later versions can add stream kinds without a new ALPN.
 
 ## Enrollment, devices and revocation
 
+The server has to recognize a new device by its key alone, in
+`after_handshake`, before the device has said anything. So the code in the link
+is never sent. Both sides turn it into a one-time enrollment key instead:
+
+```text
+enrollment secret = HKDF-SHA256(ikm = code, salt = server id,
+                                info = "voidwire/enroll-key/2"), 32 bytes
+enrollment key    = the Ed25519 key with that secret
+```
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant S as Server
+  Note over S: link: store the enrollment public key, tunnel, expiry
+  C->>S: connect with the enrollment key
+  S->>S: after_handshake: a live enrollment key, so accept
+  C->>S: enroll {tunnel, key, sig, label}
+  S->>S: one transaction: retire the enrollment key, pin the pairing key
+  S-->>C: enrolled, then close
+  C->>S: connect with the pairing key, hello, ready
+```
+
 - `voidwire link` mints a 32-byte random code with a TTL (default 600 s) for
-  one tunnel. The store keeps only
-  `SHA-256("voidwire/enroll-code/2" || 0x00 || code)`.
-- A hello with a valid code consumes it and pins the connection's client key
-  for that tunnel in one transaction. A code works once, for its own tunnel,
-  before it expires.
+  one tunnel. The store keeps only the enrollment public key, which reveals
+  nothing about the code, as 0.1's hash did.
+- The client connects with the enrollment key and sends `enroll` with a fresh
+  pairing key. `sig` is the pairing key's Ed25519 signature over
+  `"voidwire/enroll/2" || 0x00 || server id || 0x00 || tunnel || 0x00 ||
+  enrollment public key`, so nobody can pin a key they don't hold.
+- The server checks that the enrollment key is live and belongs to that
+  tunnel. In one transaction it retires the key and pins the pairing key with
+  its label. The client then reconnects with the pairing key. An enrollment
+  key works once, for its own tunnel, before it expires.
+- The enrollment key never becomes the device key. Anyone who later finds the
+  link could derive it, so it dies on first use.
 - `voidwire revoke` deletes the pin. The server watches the store (SQLite
   `PRAGMA data_version`, checked every second), closes that device's
   connections with code `2` within about 2 s, and refuses new ones.
@@ -245,14 +285,39 @@ route is the server key, so `voidwire rotate-key` replaces it. The proposal:
 | Relay | route id, both IPs, timing, ciphertext sizes | server and client ids, both IPs, timing, and sizes for relayed traffic only | as 0.1, plus the client id |
 | Client | nothing about the server's network | the server's public IP and local addresses | nothing |
 | Server | nothing about the client's network | the client's public IP and local addresses | nothing |
-| Anyone holding the server id, for example from an old link | can start a handshake | can learn the server's addresses by finishing a TLS handshake | can start a handshake |
+| Holder of a live link (unused code) | can enroll | can enroll, and learns the server's addresses while it does | can enroll |
+| Anyone else holding the server id, for example from an old link | can start a handshake | nothing in 10 of 10 lab trials, but iroh doesn't guarantee it (below) | can start a handshake |
 
-The last row needs care. In iroh 1.7 a new connection is registered, and hole
-punching starts, before any hook can reject it
-(`iroh/src/endpoint/connection.rs`, `register_connection` runs before
-`after_handshake`). Address candidates can therefore reach a peer that never
-enrolled. Treat the server id like the 0.1 route id. If a link leaks, run
-`rotate-key`, or use `--relay-only` if the server's IP must stay private.
+The last row needs care. In iroh 1.7 a new connection is registered, and the
+server's address candidates are queued for the peer, before any hook can
+reject it (`iroh/src/endpoint/connection.rs`: `register_connection` runs
+before `after_handshake`). iroh's own docs for the hook say a rejected peer
+"may already have received this endpoint's direct addresses".
+
+A spike test measured how much leaks, in the Docker lab with a 100 ms relay
+round trip. A stranger who knew only the server id and the relay connected
+once per trial:
+
+| Server rejects | Trials | Stranger learned the server's address | Hole-punch packets from the server's NAT |
+|---|---|---|---|
+| before the handshake (`Incoming::refuse`) | 2 | no | 0 |
+| in `after_handshake`, at once | 10 | no | 0 |
+| in `after_handshake`, after 50 ms | 2 | yes | 2 |
+| after reading a hello, 200 ms | 2 | yes | 17 |
+| never (accepts) | 2 | yes | 31 |
+| never, server `--relay-only` | 2 | no | 0 |
+
+So what matters is how quickly the server rejects, not where. A rejection in
+the hook that doesn't wait leaked nothing. Waiting 50 ms was enough for the
+server to send probes from its public address and for the stranger to learn
+it. This is why admission is decided in the hook from memory, and why
+enrollment uses a key the hook can recognize instead of a code sent later.
+
+The fast rejection still wins a race that iroh doesn't promise. Until iroh can
+hold hole punching until the application accepts a peer (open question 1),
+treat the server id like the 0.1 route id: if a link leaks, run `rotate-key`.
+`--relay-only` is the only setting that guarantees the server's IP stays
+private.
 
 iroh also offers every local address as a candidate, including VPN, Docker
 and other bridge interfaces. The spike's server offered `172.17.0.1` and
@@ -352,10 +417,11 @@ v2 uses iroh-relay, matching the iroh crate version.
 
 ## Open questions
 
-1. **Address leak before enrollment.** Confirm that a connection rejected in
-   `after_handshake` has already received the server's candidates. If it has,
-   ask iroh upstream for a way to delay hole punching until the application
-   accepts the peer.
+1. **Hold hole punching until accepted.** Tested: a rejection in
+   `after_handshake` without waiting leaked nothing in 10 of 10 trials, and a
+   50 ms delay leaked the address. Ask iroh upstream for a guarantee, such as
+   running the hooks before `register_connection` or a setting that holds
+   address candidates until the application accepts the connection.
 2. **Candidate filtering.** Find a way to keep Docker, VPN and other bridge
    addresses out of hole-punch candidates, by binding to chosen interfaces or
    through an upstream option.
