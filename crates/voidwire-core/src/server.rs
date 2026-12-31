@@ -36,6 +36,10 @@ const MAX_STREAMS: u32 = 1024;
 /// Close reason when the first message is missing, late or malformed.
 const NO_HELLO: &[u8] = b"expected hello or enroll";
 
+/// How often the server checks the store for caps changed by other handles.
+// why: as admission's watcher, so a changed cap applies within the design's 2 s.
+const CAPS_INTERVAL: Duration = Duration::from_millis(500);
+
 /// The server's store in `home`. why: 0.1 used `voidwire.sqlite` in the same
 /// home, so v2 keeps its own file.
 pub fn store_path(home: &Path) -> PathBuf {
@@ -116,6 +120,8 @@ pub struct Server {
     shared: Arc<Shared>,
     /// The `--bind primary` watcher, aborted with the server.
     watch: Option<AbortOnDropHandle<()>>,
+    /// The caps watcher, aborted with the server.
+    caps: AbortOnDropHandle<()>,
 }
 
 struct Shared {
@@ -144,6 +150,8 @@ impl Server {
         let secret_key = load_or_create_server_key(&options.home)?;
         let path = store_path(&options.home);
         let store = Store::open(&path)?;
+        // why: read before any connection makes buckets, so no change goes unseen.
+        let caps_version = store.data_version()?;
         let admission = Admission::open(&path)?;
         let endpoint_options = EndpointOptions {
             relays: options.relays,
@@ -177,7 +185,13 @@ impl Server {
         let watch = bound.map(|bound| {
             AbortOnDropHandle::new(tokio::spawn(watch_primary(shared.clone(), bound)))
         });
-        Ok(Self { shared, watch })
+        let caps = tokio::spawn(watch_caps(shared.clone(), caps_version));
+        let caps = AbortOnDropHandle::new(caps);
+        Ok(Self {
+            shared,
+            watch,
+            caps,
+        })
     }
 
     /// The server's current endpoint, for its id and addresses. A rebuild
@@ -197,6 +211,7 @@ impl Server {
     pub async fn shutdown(self) {
         let _rebuild = self.shared.rebuild.lock().await;
         drop(self.watch);
+        drop(self.caps);
         for conn in self.shared.live.lock().unwrap().values() {
             conn.close(CLOSE_SHUTTING_DOWN, b"shutting down");
         }
@@ -236,6 +251,20 @@ async fn watch_primary(shared: Arc<Shared>, mut bound: Option<Primary>) {
             Ok(()) => bound = now,
             // why: `bound` stays, so the next poll tries again.
             Err(e) => tracing::warn!("server: rebuilding the endpoint failed: {e}"),
+        }
+    }
+}
+
+/// Applies the store's caps to the tunnels' buckets each time another handle
+/// commits after data version `seen`.
+// why: the server's own handle suffices, since its own writes, which leave
+// the data version unchanged, are enrollments and never change a cap. The
+// store calls are short WAL reads, as in admission's watcher.
+async fn watch_caps(shared: Arc<Shared>, mut seen: i64) {
+    loop {
+        tokio::time::sleep(CAPS_INTERVAL).await;
+        if let Err(e) = shared.reload_caps_if_changed(&mut seen) {
+            tracing::warn!("server: reloading caps failed: {e}");
         }
     }
 }
@@ -402,11 +431,34 @@ impl Shared {
         true
     }
 
+    /// Sets the buckets of every tunnel served so far to its cap in the store,
+    /// if another handle committed since data version `seen`.
+    fn reload_caps_if_changed(&self, seen: &mut i64) -> Result<(), StoreError> {
+        let store = self.store.lock().unwrap();
+        let version = store.data_version()?;
+        if version == *seen {
+            return Ok(());
+        }
+        let tunnels = store.tunnels()?;
+        let buckets = self.buckets.lock().unwrap();
+        for tunnel in tunnels {
+            if let Some((up, down)) = buckets.get(&tunnel.name) {
+                up.set_rate(tunnel.bandwidth);
+                down.set_rate(tunnel.bandwidth);
+            }
+        }
+        *seen = version;
+        Ok(())
+    }
+
     /// Reads tunnel `name` from the store and sets its shared buckets to the
     /// current cap, so a changed cap applies live.
     fn tunnel_ctx(&self, name: &str) -> Option<(Arc<TunnelCtx>, Option<u64>)> {
-        let tunnels = self.store.lock().unwrap().tunnels();
-        let tunnels = tunnels
+        // why: held until the buckets are set, so the caps watcher can't set
+        // a newer cap in between and be overwritten with this older one.
+        let store = self.store.lock().unwrap();
+        let tunnels = store
+            .tunnels()
             .inspect_err(|e| tracing::warn!("server: reading tunnels failed: {e}"))
             .ok()?;
         let tunnel = tunnels.into_iter().find(|t| t.name == name)?;
@@ -422,6 +474,7 @@ impl Shared {
             .clone();
         up.set_rate(tunnel.bandwidth);
         down.set_rate(tunnel.bandwidth);
+        drop(store);
         let ctx = TunnelCtx {
             name: tunnel.name,
             target_host: tunnel.target_host,
