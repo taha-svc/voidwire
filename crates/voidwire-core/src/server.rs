@@ -14,14 +14,15 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::admission::{Admission, Admitted};
 use crate::bandwidth::TokenBucket;
 use crate::control::{
-    CLOSE_AUTH_FAILED, CLOSE_DONE, CLOSE_PROTOCOL_ERROR, CLOSE_SHUTTING_DOWN, ControlMessage,
-    ERROR_AUTH_FAILED, HELLO_TIMEOUT, MAX_PENDING, PROTOCOL_VERSION, RESET_TUNNEL_CLOSING,
-    read_frame, write_frame,
+    CLOSE_AUTH_FAILED, CLOSE_DONE, CLOSE_PROTOCOL_ERROR, CLOSE_REVOKED, CLOSE_SHUTTING_DOWN,
+    ControlMessage, ERROR_AUTH_FAILED, HELLO_TIMEOUT, MAX_PENDING, PROTOCOL_VERSION,
+    RESET_TUNNEL_CLOSING, read_frame, write_frame,
 };
 use crate::endpoint::{self, ALPN, BindMode, EndpointOptions, PrimaryBindError};
 use crate::enroll::{enrollment_key, new_code, verify_enroll};
 use crate::home::{HomeError, load_or_create_server_key};
 use crate::link::{Link, RelayEntry};
+use crate::revoke::revoked;
 use crate::store::{Store, StoreError};
 use crate::streams::serve_stream;
 
@@ -120,7 +121,7 @@ struct Shared {
     /// Connections that haven't sent their first message, oldest first.
     pending: Mutex<VecDeque<Connection>>,
     /// Every connection past the handshake, by client key and connection id.
-    /// why: shutdown closes them all, and a revoke closes a device's (T13).
+    /// why: shutdown closes them all.
     live: Mutex<HashMap<(PublicKey, usize), Connection>>,
     admission: Admission,
     store: Mutex<Store>,
@@ -206,8 +207,19 @@ async fn serve_connection(shared: &Shared, conn: &Connection) {
         () = reset_streams(conn) => return,
     };
     let Some(ctx) = ctx else { return };
-    while let Ok((send, recv)) = conn.accept_bi().await {
-        tokio::spawn(serve_stream(ctx.clone(), send, recv));
+    let streams = async {
+        while let Ok((send, recv)) = conn.accept_bi().await {
+            tokio::spawn(serve_stream(ctx.clone(), send, recv));
+        }
+    };
+    // why: only a ready connection watches its pin; an enrollment connection
+    // loses its key when it enrolls and closes itself with code 0.
+    let device = conn.remote_id();
+    tokio::select! {
+        () = streams => {}
+        () = revoked(&shared.admission, &device, &ctx.name) => {
+            conn.close(CLOSE_REVOKED, b"revoked");
+        }
     }
 }
 
