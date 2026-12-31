@@ -1,12 +1,21 @@
 name: Release
 
-# A v<version> tag on main: static Linux binaries (musl) and the macOS
-# binaries, the GitHub release with their tarballs, SHA256SUMS, the Homebrew
-# formula and the npm tarball, and the image on GHCR. npm publishing and the
-# tap push are done by hand (see CONTRIBUTING.md).
+# A push to main whose workspace version has no v<version> tag yet releases
+# that version: static Linux (musl) and macOS binaries, the tag and the GitHub
+# release with the tarballs, SHA256SUMS, the Homebrew formula and the npm
+# tarball, the image on GHCR, the npm package (trusted publishing, no token)
+# and the formula in taha-svc/homebrew-voidwire. A push that doesn't change
+# the version releases nothing. Every publish step skips what is already
+# published, so a failed run can be re-run from the Actions tab.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
+
+# One release at a time; a second push waits instead of racing the first.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -16,27 +25,45 @@ defaults:
     shell: bash
 
 jobs:
-  version:
+  plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ steps.plan.outputs.version }}
+      release: ${{ steps.plan.outputs.release }}
     steps:
       - uses: actions/checkout@v7
-      - id: version
+      - id: plan
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          workspace=$(cargo metadata --no-deps --format-version 1 |
+          version=$(cargo metadata --no-deps --format-version 1 |
             jq -r '.packages[] | select(.name == "voidwire") | .version')
-          if [ "$version" != "$workspace" ]; then
-            echo "::error::tag $GITHUB_REF_NAME doesn't match the workspace version $workspace in Cargo.toml"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            # why: re-running a release (workflow_dispatch) after a later step
+            # failed must still finish it, so a tag that points at this very
+            # commit counts as "not done yet".
+            tagged=$(git ls-remote --tags origin "refs/tags/v$version^{}" | cut -f1)
+            if [ "$tagged" = "$GITHUB_SHA" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              echo "release=true" >> "$GITHUB_OUTPUT"
+              echo "re-running the v$version release"
+            else
+              echo "release=false" >> "$GITHUB_OUTPUT"
+              echo "v$version is already released; nothing to do"
+            fi
+            exit 0
+          fi
+          # A new version needs its CHANGELOG section, which becomes the notes.
+          if ! grep -q "^## \[$version\]" CHANGELOG.md; then
+            echo "::error::Cargo.toml says $version, but CHANGELOG.md has no '## [$version] - <date>' heading"
             exit 1
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=true" >> "$GITHUB_OUTPUT"
+          echo "releasing v$version"
 
   build:
     name: build (${{ matrix.targets }})
-    needs: version
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -57,7 +84,7 @@ jobs:
           targets: ${{ matrix.targets }}
       - name: Build and package
         env:
-          VERSION: ${{ needs.version.outputs.version }}
+          VERSION: ${{ needs.plan.outputs.version }}
           TARGETS: ${{ matrix.targets }}
           # macOS tar: no ._ AppleDouble files in the tarballs.
           COPYFILE_DISABLE: "1"
@@ -94,13 +121,13 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [version, build]
+    needs: [plan, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
     env:
-      VERSION: ${{ needs.version.outputs.version }}
+      VERSION: ${{ needs.plan.outputs.version }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -139,22 +166,42 @@ jobs:
             found
           ' CHANGELOG.md > notes.md
           grep -q '[^[:space:]]' notes.md || echo "voidwire $VERSION" > notes.md
+      - name: Tag
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null; then
+            echo "v$VERSION exists"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "v$VERSION" -m "voidwire $VERSION" "$GITHUB_SHA"
+            git push origin "v$VERSION"
+          fi
       - name: GitHub release
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag \
-            --title "voidwire $VERSION" --notes-file notes.md \
-            dist/voidwire-"$VERSION"-*.tar.gz dist/SHA256SUMS dist/voidwire.rb \
-            "dist/voidwire-$VERSION.tgz"
+          assets=(dist/voidwire-"$VERSION"-*.tar.gz dist/SHA256SUMS dist/voidwire.rb "dist/voidwire-$VERSION.tgz")
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            gh release upload "v$VERSION" --clobber "${assets[@]}"
+          else
+            gh release create "v$VERSION" --verify-tag \
+              --title "voidwire $VERSION" --notes-file notes.md "${assets[@]}"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: publish
+          path: |
+            dist/voidwire.rb
+            dist/voidwire-*.tgz
+          if-no-files-found: error
 
   image:
-    needs: [version, build]
+    needs: [plan, build]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
       packages: write
     env:
-      VERSION: ${{ needs.version.outputs.version }}
+      VERSION: ${{ needs.plan.outputs.version }}
       IMAGE: ghcr.io/taha-svc/voidwire
     steps:
       - uses: actions/checkout@v7
@@ -181,3 +228,66 @@ jobs:
         run: |
           docker buildx build --platform linux/amd64,linux/arm64 \
             -t "$IMAGE:$VERSION" -t "$IMAGE:latest" --push .
+
+  npm:
+    needs: [plan, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # npm trusted publishing: npm trades this OIDC token for a one-time
+      # publish token, so the repo holds no npm secret. The trust is set up
+      # once on npmjs.com (or `npm trust github voidwire --file release.yml
+      # --repo taha-svc/voidwire --allow-publish`).
+      id-token: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          # why: trusted publishing needs npm 11.5.1 or newer; Node 24 ships it.
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: publish
+          path: dist
+      - name: Publish
+        run: |
+          if [ "$(npm view "voidwire@$VERSION" version 2> /dev/null)" = "$VERSION" ]; then
+            echo "voidwire@$VERSION is already on npm"
+          else
+            npm publish "dist/voidwire-$VERSION.tgz" --access public
+          fi
+
+  homebrew:
+    needs: [plan, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      # why: GITHUB_TOKEN can't write to another repo; a deploy key with write
+      # access on the tap repo alone is the narrowest credential that can.
+      - uses: actions/checkout@v7
+        with:
+          repository: taha-svc/homebrew-voidwire
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: tap
+      - uses: actions/download-artifact@v8
+        with:
+          name: publish
+          path: dist
+      - name: Push the formula
+        working-directory: tap
+        run: |
+          mkdir -p Formula
+          cp ../dist/voidwire.rb Formula/voidwire.rb
+          if git diff --quiet -- Formula/voidwire.rb; then
+            echo "the tap already has voidwire $VERSION"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/voidwire.rb
+          git commit -m "voidwire $VERSION"
+          git push origin HEAD:main

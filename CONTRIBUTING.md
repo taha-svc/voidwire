@@ -144,35 +144,46 @@ Apache License 2.0, the same license as the project (see `LICENSE`).
 
 ## Releasing
 
-A `v<version>` tag on `main` starts `.github/workflows/release.yml`.
+Releases publish themselves when a new version lands on `main`. Work for the
+next release collects on the `next` branch (with a draft pull request into
+`main`); `main` keeps one squashed commit per release.
 
-1. Set `version` in `[workspace.package]` in `Cargo.toml`, run `cargo build`
-   so `Cargo.lock` follows, and give the "Unreleased" entries in
-   `CHANGELOG.md` a `## [<version>] - <date>` heading. Merge that to `main`.
-2. Tag that commit and push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
+1. On `next`, set `version` in `[workspace.package]` in `Cargo.toml`, run
+   `cargo build` so `Cargo.lock` follows, and give the "Unreleased" entries in
+   `CHANGELOG.md` a `## [<version>] - <date>` heading.
+2. Squash-merge `next` into `main` (the pull request's "Squash and merge"
+   button does it).
 
-The workflow stops if the tag doesn't match the workspace version. It builds
-static (musl) binaries for x86_64 and aarch64 Linux and both macOS targets,
-and makes the GitHub release, with that CHANGELOG section as the notes and
-these assets:
+`.github/workflows/release.yml` runs on every push to `main`. If the workspace
+version already has a `v<version>` tag, it stops there. If not, and the
+CHANGELOG has the version's heading, it:
 
-- `voidwire-<version>-<target>.tar.gz`: `voidwire`, `vw`, `LICENSE`, `NOTICE`
-  and `README.md` in a `voidwire-<version>-<target>/` directory
-- `SHA256SUMS` for the four tarballs
-- `voidwire.rb`, the Homebrew formula from `scripts/homebrew-formula.sh`
-- `voidwire-<version>.tgz`, the npm package from `npm/prepare.mjs` and
-  `npm pack`
+- builds static (musl) binaries for x86_64 and aarch64 Linux and both macOS
+  targets, and checks each runnable one prints the version
+- tags the commit `v<version>` and makes the GitHub release, with the
+  CHANGELOG section as the notes and these assets:
+  - `voidwire-<version>-<target>.tar.gz`: `voidwire`, `vw`, `LICENSE`,
+    `NOTICE` and `README.md` in a `voidwire-<version>-<target>/` directory
+  - `SHA256SUMS` for the four tarballs
+  - `voidwire.rb`, the Homebrew formula from `scripts/homebrew-formula.sh`
+  - `voidwire-<version>.tgz`, the npm package from `npm/prepare.mjs` and
+    `npm pack`
+- pushes `ghcr.io/taha-svc/voidwire:<version>` and `:latest` (linux/amd64 and
+  linux/arm64), built by the root `Dockerfile` from the two Linux binaries
+- publishes the npm package with npm's trusted publishing: npm accepts the
+  workflow's OIDC token, so the repository holds no npm token
+- pushes the formula to `taha-svc/homebrew-voidwire` with the
+  `HOMEBREW_TAP_DEPLOY_KEY` secret, a deploy key with write access to the tap
+  repository only
 
-It also pushes `ghcr.io/taha-svc/voidwire:<version>` and `:latest`
-(linux/amd64 and linux/arm64), which the root `Dockerfile` makes from the two
-Linux binaries.
+Each publish step skips what is already published. If a step fails, re-run
+the failed jobs, or run the workflow by hand on `main` (Actions, Release, Run
+workflow): a tag that points at the current commit counts as unfinished.
 
-Two steps are left to do by hand:
+One-time setup, already done for this repository:
 
-- Homebrew: copy `voidwire.rb` to `Formula/voidwire.rb` in
-  `taha-svc/homebrew-voidwire` and push it.
-- npm: `npm publish voidwire-<version>.tgz` (npm asks for approval in the
-  browser).
-
-GHCR packages start out private: after the first release, make the `voidwire`
-package public in its settings.
+- npm: `npm trust github voidwire --file release.yml --repo taha-svc/voidwire
+  --allow-publish` (or the package's Trusted Publisher settings on npmjs.com).
+- Homebrew: an SSH key pair, the public half added to
+  `taha-svc/homebrew-voidwire` as a deploy key with write access, the private
+  half stored in this repository as the `HOMEBREW_TAP_DEPLOY_KEY` secret.
