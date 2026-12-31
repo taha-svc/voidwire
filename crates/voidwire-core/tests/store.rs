@@ -235,10 +235,49 @@ fn audit_log_records_links_enrollments_and_revokes_newest_first() {
             ("device_revoked", Some("web"), id),
             ("device_enrolled", Some("web"), id),
             ("enrollment_added", Some("web"), Some("laptop")),
+            (
+                "tunnel_added",
+                Some("web"),
+                Some("target=127.0.0.1:3000 bandwidth=none")
+            ),
         ]
     );
     assert!(entries.iter().all(|e| (before..=now()).contains(&e.at)));
     assert_eq!(store.audit(1).unwrap().len(), 1);
+}
+
+#[test]
+fn tunnel_changes_are_audited() {
+    let (_dir, path) = temp_db();
+    let store = Store::open(&path).unwrap();
+    store.add_tunnel(&tunnel("web", 3000, None)).unwrap();
+    store
+        .update_tunnel(&tunnel("web", 4000, Some(2097152)))
+        .unwrap();
+    store.remove_tunnel("web").unwrap();
+    let events: Vec<_> = store
+        .audit(10)
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.event, e.tunnel, e.detail))
+        .collect();
+    let some = |s: &str| Some(s.to_string());
+    assert_eq!(
+        events,
+        [
+            ("tunnel_removed".into(), some("web"), None),
+            (
+                "tunnel_updated".into(),
+                some("web"),
+                some("target=127.0.0.1:4000 bandwidth=2097152")
+            ),
+            (
+                "tunnel_added".into(),
+                some("web"),
+                some("target=127.0.0.1:3000 bandwidth=none")
+            ),
+        ]
+    );
 }
 
 #[test]

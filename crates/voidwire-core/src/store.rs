@@ -152,7 +152,8 @@ impl Store {
 
     /// Adds a tunnel; fails with [`StoreError::TunnelExists`] if the name is taken.
     pub fn add_tunnel(&self, tunnel: &Tunnel) -> Result<(), StoreError> {
-        let added = self.conn.execute(
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let added = tx.execute(
             "INSERT INTO tunnels (name, target_host, target_port, bandwidth) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (name) DO NOTHING",
             params![
@@ -167,12 +168,20 @@ impl Store {
         if added == 0 {
             return Err(StoreError::TunnelExists);
         }
+        append_audit(
+            &tx,
+            "tunnel_added",
+            &tunnel.name,
+            Some(&tunnel_detail(tunnel)),
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
     /// Replaces the target and cap of the tunnel with `tunnel.name`.
     pub fn update_tunnel(&self, tunnel: &Tunnel) -> Result<(), StoreError> {
-        let updated = self.conn.execute(
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
             "UPDATE tunnels SET target_host = ?2, target_port = ?3, bandwidth = ?4 WHERE name = ?1",
             params![
                 tunnel.name,
@@ -184,18 +193,24 @@ impl Store {
         if updated == 0 {
             return Err(StoreError::NoSuchTunnel);
         }
+        append_audit(
+            &tx,
+            "tunnel_updated",
+            &tunnel.name,
+            Some(&tunnel_detail(tunnel)),
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
     /// Removes a tunnel with its devices and enrollment keys.
     pub fn remove_tunnel(&self, name: &str) -> Result<(), StoreError> {
-        if self
-            .conn
-            .execute("DELETE FROM tunnels WHERE name = ?1", [name])?
-            == 0
-        {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        if tx.execute("DELETE FROM tunnels WHERE name = ?1", [name])? == 0 {
             return Err(StoreError::NoSuchTunnel);
         }
+        append_audit(&tx, "tunnel_removed", name, None)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -358,6 +373,17 @@ impl Store {
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+}
+
+/// Audit detail for a tunnel change: its target and cap.
+fn tunnel_detail(tunnel: &Tunnel) -> String {
+    let bandwidth = tunnel
+        .bandwidth
+        .map_or("none".to_string(), |b| b.to_string());
+    format!(
+        "target={}:{} bandwidth={bandwidth}",
+        tunnel.target_host, tunnel.target_port
+    )
 }
 
 fn append_audit(

@@ -278,21 +278,28 @@ fn audit_shows_the_newest_entries_first_up_to_the_limit() {
         .assert()
         .failure()
         .stderr(contains("no state at"));
+    let empty = tempfile::tempdir().unwrap();
+    save_relays(empty.path(), &["http://127.0.0.1:3340"]);
+    voidwire_core::store::Store::open(&voidwire_core::server::store_path(empty.path())).unwrap();
+    assert_eq!(stdout(empty.path(), &["audit"]), "(no audit entries)\n");
     let home = served_home();
-    assert_eq!(stdout(home.path(), &["audit"]), "(no audit entries)\n");
     for label in ["laptop", "phone"] {
         stdout(home.path(), &["link", "--name", "web", "--label", label]);
     }
 
     let out = stdout(home.path(), &["audit"]);
     let entries: Vec<&str> = out.lines().collect();
-    assert_eq!(entries.len(), 2, "{out}");
+    assert_eq!(entries.len(), 3, "{out}");
     assert!(
         entries[0].ends_with("Z  enrollment_added  tunnel=web  phone"),
         "{out}"
     );
     assert!(
         entries[1].ends_with("Z  enrollment_added  tunnel=web  laptop"),
+        "{out}"
+    );
+    assert!(
+        entries[2].ends_with("Z  tunnel_added  tunnel=web  target=127.0.0.1:3000 bandwidth=none"),
         "{out}"
     );
     let newest = stdout(home.path(), &["audit", "--limit", "1"]);
@@ -469,7 +476,12 @@ async fn a_link_from_the_running_serve_enrolls_a_device_that_revoke_cuts_off() {
         .collect();
     assert_eq!(
         events,
-        ["device_revoked", "device_enrolled", "enrollment_added"]
+        [
+            "device_revoked",
+            "device_enrolled",
+            "enrollment_added",
+            "tunnel_added"
+        ]
     );
 }
 
