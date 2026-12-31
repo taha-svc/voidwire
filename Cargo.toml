@@ -7,6 +7,8 @@ exclude = ["spikes"]
 [workspace.package]
 version = "0.2.0-dev"
 edition = "2024"
+# File::lock and try_lock (home.rs, pairings.rs) are stable since 1.89.
+rust-version = "1.89"
 license = "Apache-2.0"
 authors = ["Taha Khan <taha1112@gmail.com>"]
 repository = "https://github.com/taha-svc/voidwire"
