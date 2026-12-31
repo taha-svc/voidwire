@@ -1588,6 +1588,7 @@ dependencies = [
  "iroh",
  "iroh-relay",
  "n0-future",
+ "netwatch",
  "tokio",
  "tracing",
  "tracing-subscriber",

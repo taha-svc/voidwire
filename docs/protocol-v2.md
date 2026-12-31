@@ -283,7 +283,7 @@ route is the server key, so `voidwire rotate-key` replaces it. The proposal:
 | Party | 0.1 | v2, direct allowed | v2, `--relay-only` |
 |---|---|---|---|
 | Relay | route id, both IPs, timing, ciphertext sizes | server and client ids, both IPs, timing, and sizes for relayed traffic only | as 0.1, plus the client id |
-| Client | nothing about the server's network | the server's public IP and local addresses | nothing |
+| Client | nothing about the server's network | the server's public IP and LAN address (see below) | nothing |
 | Server | nothing about the client's network | the client's public IP and local addresses | nothing |
 | Holder of a live link (unused code) | can enroll | can enroll, and learns the server's addresses while it does | can enroll |
 | Anyone else holding the server id, for example from an old link | can start a handshake | nothing in 10 of 10 lab trials, but iroh doesn't guarantee it (below) | can start a handshake |
@@ -319,10 +319,53 @@ treat the server id like the 0.1 route id: if a link leaks, run `rotate-key`.
 `--relay-only` is the only setting that guarantees the server's IP stays
 private.
 
-iroh also offers every local address as a candidate, including VPN, Docker
-and other bridge interfaces. The spike's server offered `172.17.0.1` and
-others. `Builder::addr_filter` only filters what is published to address
-lookup, so it doesn't help here (see open questions).
+### Which local addresses become candidates
+
+With its default sockets on `0.0.0.0` and `[::]`, iroh offers every address of
+every interface that is up as a hole-punch candidate: Docker bridges, VPN
+tunnels, VM networks. `Builder::addr_filter` doesn't help, because it only
+filters what is published to address lookup. In the spike, a home server with
+many Docker Compose projects offered 28 IPv4 candidates. 26 were Docker bridges,
+one of them `192.168.0.1`, the same address as the ISP router upstream.
+
+Too many candidates also break direct connections. iroh accepts at most 32 per
+endpoint and adds them in address order, so on a host with more, the
+candidates past the cap are dropped whatever their value. In the lab, a server
+with 40 extra addresses that sorted before its real ones did not go direct
+within 15 s.
+
+The fix is a supported iroh option: bind IPv4 only to the interface that holds
+the default route (`Builder::clear_ip_transports`, then
+`bind_addr_with_opts` with that address, its prefix length and
+`BindOpts::set_is_default_route`). IPv6 stays on `[::]`; netwatch already drops
+link-local and unique local addresses there, which is where Docker and most
+VPNs put theirs.
+
+| Test | Every interface (`all`) | Default-route interface only (`primary`) |
+|---|---|---|
+| Home server with 26 Docker bridges: IPv4 candidates | 28 | 2 (LAN address and public address) |
+| Same LAN, 5 trials | direct 5/5, 339 to 368 ms, 930 Mbit/s | direct 5/5, 352 to 386 ms, 898 Mbit/s |
+| Across the internet to a VPS, through two home NATs | direct | direct 3/3, 354 to 376 ms |
+| Lab server with 40 extra addresses sorted first | relay only | direct, 291 ms |
+| Lab client's LAN address renumbered mid-download | direct again 0.9 s later | relay only for the next 60 s, until the endpoint is rebuilt |
+
+The last row is the cost. iroh rebinds a socket on a network change, but a
+socket bound to an address that no longer exists cannot come back. The
+connection survives on the relay and does not return to direct.
+
+v2 therefore picks by role, with `--bind all|primary` to override:
+
+- **`serve` defaults to `primary`.** Servers rarely change address, and the
+  server's candidates go to every enrolled device. When the default-route
+  interface or its IPv4 address changes, the server rebuilds its endpoint.
+  Live tunnels drop and clients reconnect.
+- **`connect` defaults to `all`.** Clients roam between networks, where
+  `all` returns to direct in about a second. The client's candidates go only to
+  the server it paired with. `connect --bind primary` keeps them private too.
+
+Upstream, a filter on local candidates would let both roles keep `[::]` and
+`0.0.0.0` and still choose what to offer, and the 32-candidate cap should
+prefer public and LAN addresses over the rest (open question 2).
 
 ## Transport settings
 
@@ -422,9 +465,11 @@ v2 uses iroh-relay, matching the iroh crate version.
    50 ms delay leaked the address. Ask iroh upstream for a guarantee, such as
    running the hooks before `register_connection` or a setting that holds
    address candidates until the application accepts the connection.
-2. **Candidate filtering.** Find a way to keep Docker, VPN and other bridge
-   addresses out of hole-punch candidates, by binding to chosen interfaces or
-   through an upstream option.
+2. **Candidate filtering upstream.** Tested: binding to the default-route
+   interface keeps Docker and VPN addresses out and fixes the 32-candidate
+   cap, but loses direct after the bound address changes. Ask iroh for a
+   filter on local candidates, and for the cap to keep public and LAN
+   addresses first.
 3. **Real-world direct rate.** Measure across real networks (phone hotspots,
    other homes, offices) to size the public relay.
 4. **IPv6.** Untested. With IPv6 on both ends no NAT is involved, which should

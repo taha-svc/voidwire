@@ -174,6 +174,29 @@ where the rejection happens. iroh queues the server's candidates when it
 registers the connection, before the hook runs, and its docs warn that a
 rejected peer may already have them.
 
+## Hole-punch candidates (open question 2 of protocol v2)
+
+`SPIKE_BIND=primary` binds IPv4 only to the default-route interface (with its
+prefix length and the default-route flag) and leaves IPv6 on `[::]`. Without
+it, iroh offers every address of every interface that is up.
+
+| Test | `all` (iroh default) | `primary` |
+|---|---|---|
+| Home server with 26 Docker bridges: IPv4 candidates | 28 | 2 |
+| PC with 3 Docker bridges: candidates | 5 | 2 |
+| Same LAN, server with the bridges, 5 trials | direct 5/5, 339 to 368 ms, 930 / 827 Mbit/s | direct 5/5, 352 to 386 ms, 898 / 856 Mbit/s |
+| VPS client to that server across the internet | direct | direct 3/3, 354 to 376 ms, 90 / 92 Mbit/s |
+| Lab server with 20 extra addresses (22 candidates) | direct | direct |
+| Lab server with 31 extra (33 candidates) | direct, 1 "failed adding local addr" | direct |
+| Lab server with 40 extra in 172.31.x, sorted after its real addresses | direct, 10 warnings | direct |
+| Lab server with 40 extra in 9.9.x, sorted before its real addresses | relay only for 15 s, 10 warnings | direct |
+| Lab client renumbered mid-download (10.10.2.10 to .20) | relay after 0.3 s, direct 0.9 s after the change | relay after 0.3 s, still relay 60 s later ("socket closed") |
+
+iroh caps candidates at 32 (`MAX_QNT_ADDRESSES`) and adds them from a sorted
+set, so past the cap it drops whatever sorts last, which can be the public
+address. Commands: `SERVER_EXTRA_ADDRS`, `SERVER_EXTRA_NET`, `SERVER_BIND`,
+`CLIENT_BIND` and `lab.sh lanroam`.
+
 ## Not covered
 
 - A second real network (a phone hotspot or another home). The far side of

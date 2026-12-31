@@ -89,9 +89,12 @@ up() {
 
   local rxarg=""; [ -n "$rx" ] && rxarg="--rx-bps $rx"
   ex -d $P-relay sh -c "$SPIKE relay --host 10.99.0.10 $rxarg > /tmp/relay.log 2>&1"
+  if [ "${SERVER_EXTRA_ADDRS:-0}" -gt 0 ]; then
+    ex $P-peer-a sh -c "ip link add vw-br type dummy && ip link set vw-br up && for i in \$(seq 1 ${SERVER_EXTRA_ADDRS}); do ip addr add ${SERVER_EXTRA_NET:-172.31}.\$i.1/24 dev vw-br; done"
+  fi
   ex -d $P-peer-a sh -c "$SPIKE sink --listen 127.0.0.1:9000 > /tmp/sink.log 2>&1"
   sleep 1
-  ex -d -e SPIKE_PATH_IDLE_MS=${SPIKE_PATH_IDLE_MS:-} -e SPIKE_PATH_KEEPALIVE_MS=${SPIKE_PATH_KEEPALIVE_MS:-} ${SERVER_RELAY_ONLY:+-e SPIKE_RELAY_ONLY=1} ${SPIKE_REJECT:+-e SPIKE_REJECT=$SPIKE_REJECT} ${SPIKE_REJECT_DELAY_MS:+-e SPIKE_REJECT_DELAY_MS=$SPIKE_REJECT_DELAY_MS} $P-peer-a sh -c "$SPIKE serve --relay $RELAY_URL --target 127.0.0.1:9000 > /tmp/serve.log 2>&1"
+  ex -d -e SPIKE_PATH_IDLE_MS=${SPIKE_PATH_IDLE_MS:-} -e SPIKE_PATH_KEEPALIVE_MS=${SPIKE_PATH_KEEPALIVE_MS:-} ${SERVER_RELAY_ONLY:+-e SPIKE_RELAY_ONLY=1} ${SPIKE_REJECT:+-e SPIKE_REJECT=$SPIKE_REJECT} ${SPIKE_REJECT_DELAY_MS:+-e SPIKE_REJECT_DELAY_MS=$SPIKE_REJECT_DELAY_MS} ${SERVER_BIND:+-e SPIKE_BIND=$SERVER_BIND} $P-peer-a sh -c "$SPIKE serve --relay $RELAY_URL --target 127.0.0.1:9000 > /tmp/serve.log 2>&1"
   for _ in $(seq 1 50); do
     if ex $P-peer-a grep -q "serving" /tmp/serve.log 2>/dev/null; then break; fi
     sleep 0.2
@@ -105,7 +108,7 @@ server_id() { ex $P-peer-a grep -oE "id=[a-f0-9]{64}" /tmp/serve.log | head -1 |
 start_client() {
   ex $P-peer-b sh -c "pkill -f '^$SPIKE connect' || true"
   sleep 0.3
-  ex -d -e SPIKE_PATH_IDLE_MS=${SPIKE_PATH_IDLE_MS:-} -e SPIKE_PATH_KEEPALIVE_MS=${SPIKE_PATH_KEEPALIVE_MS:-} -e RUST_LOG="${CLIENT_LOG:-info,iroh=warn,noq=warn,iroh_relay=warn,iroh_tcp_spike=info}" $P-peer-b sh -c "$SPIKE connect --relay $RELAY_URL --server $(server_id) --listen 127.0.0.1:9100 > /tmp/connect.log 2>&1"
+  ex -d -e SPIKE_PATH_IDLE_MS=${SPIKE_PATH_IDLE_MS:-} -e SPIKE_PATH_KEEPALIVE_MS=${SPIKE_PATH_KEEPALIVE_MS:-} ${CLIENT_BIND:+-e SPIKE_BIND=$CLIENT_BIND} -e RUST_LOG="${CLIENT_LOG:-info,iroh=warn,noq=warn,iroh_relay=warn,iroh_tcp_spike=info}" $P-peer-b sh -c "$SPIKE connect --relay $RELAY_URL --server $(server_id) --listen 127.0.0.1:9100 > /tmp/connect.log 2>&1"
   for _ in $(seq 1 200); do
     if ex $P-peer-b grep -q "listening" /tmp/connect.log 2>/dev/null; then return 0; fi
     sleep 0.1
@@ -206,6 +209,29 @@ leak() {
   ex $P-peer-a grep -E "rejected|refused|connection" /tmp/serve.log | tail -2 | sed -E 's/^.*INFO iroh_tcp_spike: /  server log: /'
 }
 
+# The client's own LAN address changes mid-download (DHCP gives it a new lease),
+# then wait up to 60 s for a direct path on the new address.
+lanroam() {
+  local mib=${1:-150}
+  ex -e SPIKE_PROGRESS=1 $P-peer-b sh -c "$SPIKE blast --to 127.0.0.1:9100 --down --mib $mib > /tmp/lanroam.out 2>&1; echo exit=\$? >> /tmp/lanroam.out" &
+  local bp=$!
+  sleep 5
+  echo "renumber $(date -u +%H:%M:%S.%3N)"
+  ex $P-peer-b sh -c 'ip addr del 10.10.2.10/24 dev eth0; ip addr add 10.10.2.20/24 dev eth0; ip route replace default via 10.10.2.2'
+  wait $bp
+  echo "done     $(date -u +%H:%M:%S.%3N)"
+  ex $P-peer-b sh -c "grep -vE 't=[0-9]+s (1[5-9]|[2-9][0-9])\.[0-9] Mbit' /tmp/lanroam.out"
+  for _ in $(seq 1 30); do
+    if [ "$(ex $P-peer-b grep 'selected path' /tmp/connect.log | tail -1 | grep -c 10.99.0.2)" = 1 ] && \
+       [ "$(ex $P-peer-a sh -c "grep 'selected path' /tmp/serve.log | tail -1 | grep -c DIRECT")" = 1 ]; then break; fi
+    sleep 2
+  done
+  echo "checked  $(date -u +%H:%M:%S.%3N)"
+  ex $P-peer-b grep 'selected path' /tmp/connect.log | sed -E 's/^[0-9-]+T([0-9:.]{12}).*path="([A-Z]+)".* remote=([^ ]+).*/client \1 \2 \3/' | uniq
+  ex $P-peer-a grep 'selected path' /tmp/serve.log | tail -3 | sed -E 's/^[0-9-]+T([0-9:.]{12}).*path="([A-Z]+)".* remote=([^ ]+).*/server \1 \2 \3/' | uniq
+  ex $P-peer-b sh -c "grep -iE 'rebind|warn|error' /tmp/connect.log | cut -c1-200 | sort | uniq -c | sort -rn | head -5"
+}
+
 cmd=${1:-}; shift || true
 case $cmd in
   up) up "$@" ;;
@@ -217,5 +243,6 @@ case $cmd in
   roam) roam "$@" ;;
   parallel) parallel "$@" ;;
   leak) leak ;;
+  lanroam) lanroam "$@" ;;
   *) sed -n 2,20p "$0"; exit 1 ;;
 esac

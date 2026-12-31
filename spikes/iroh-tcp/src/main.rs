@@ -190,6 +190,12 @@ async fn endpoint(relay: RelayUrl, quic_port: u16, key: Option<SecretKey>, alpn:
         info!("rejecting every peer in after_handshake");
         b = b.hooks(RejectAll);
     }
+    // SPIKE_BIND=primary: bind IPv4 only to the interface that holds the default route,
+    // so Docker bridges, VPN tunnels and other interfaces never become hole-punch
+    // candidates. IPv6 stays unspecified (netwatch already drops link-local and ULA).
+    if std::env::var("SPIKE_BIND").as_deref() == Ok("primary") {
+        b = bind_primary(b).await?;
+    }
     // SPIKE_NO_PORTMAP: no UPnP/PCP/NAT-PMP, so only hole punching can open a direct path.
     if std::env::var("SPIKE_NO_PORTMAP").is_ok() {
         b = b.portmapper_config(iroh::endpoint::PortmapperConfig::Disabled);
@@ -205,6 +211,30 @@ async fn endpoint(relay: RelayUrl, quic_port: u16, key: Option<SecretKey>, alpn:
     tokio::time::sleep(Duration::from_millis(500)).await;
     info!(addr = ?ep.addr(), "endpoint online");
     Ok(ep)
+}
+
+async fn bind_primary(b: iroh::endpoint::Builder) -> Result<iroh::endpoint::Builder> {
+    use iroh::endpoint::BindOpts;
+    use netwatch::interfaces::{IpNet, State};
+    let state = State::new().await;
+    let name = state.default_route_interface.clone().context("no default route interface")?;
+    let iface = state.interfaces.get(&name).context("default route interface vanished")?;
+    let v4 = iface
+        .addrs()
+        .find_map(|n| match n {
+            IpNet::V4(n) => Some(n),
+            _ => None,
+        })
+        .context("default route interface has no IPv4 address")?;
+    info!(interface = %name, addr = %v4, "binding IPv4 to the default route interface only");
+    let b = b
+        .clear_ip_transports()
+        .bind_addr_with_opts(
+            SocketAddr::new(std::net::IpAddr::V4(v4.addr()), 0),
+            BindOpts::default().set_prefix_len(v4.prefix_len()).set_is_default_route(true),
+        )?
+        .bind_addr_with_opts("[::]:0", BindOpts::default().set_is_required(false))?;
+    Ok(b)
 }
 
 fn load_key(path: Option<PathBuf>) -> Result<Option<SecretKey>> {
