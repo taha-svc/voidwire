@@ -1,0 +1,36 @@
+{
+  "name": "voidwire",
+  "version": "0.2.0",
+  "description": "Installs the voidwire binary: end-to-end encrypted access to any TCP port behind NAT",
+  "author": "Taha Khan <taha1112@gmail.com>",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/taha-svc/voidwire.git"
+  },
+  "homepage": "https://github.com/taha-svc/voidwire#readme",
+  "bugs": {
+    "url": "https://github.com/taha-svc/voidwire/issues"
+  },
+  "keywords": [
+    "tunnel",
+    "e2ee",
+    "nat-traversal",
+    "iroh",
+    "quic"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "voidwire": "bin/voidwire.js",
+    "vw": "bin/voidwire.js"
+  },
+  "files": [
+    "bin/",
+    "checksums.json"
+  ],
+  "scripts": {
+    "postinstall": "node -e \"require('./bin/voidwire.js').postinstall()\""
+  }
+}
