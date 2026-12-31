@@ -1,0 +1,233 @@
+//! `service`: the systemd user unit (Linux) or launchd LaunchAgent (macOS)
+//! that keeps `voidwire serve` running for a home.
+
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use clap::Args;
+use sha2::{Digest, Sha256};
+use voidwire_core::home::default_home;
+use voidwire_core::server::store_path;
+use voidwire_core::store::{Store, Tunnel};
+
+use crate::relay_choice::choose_relays;
+use crate::server_commands::{register, registration};
+
+/// `service`'s flags.
+#[derive(Args)]
+pub struct ServiceArgs {
+    /// Port of the app to expose; --install registers or updates the tunnel
+    #[arg(long, short)]
+    port: Option<u16>,
+    /// Tunnel name [default: web]
+    #[arg(long, short, requires = "port")]
+    name: Option<String>,
+    /// Host of the app: loopback or private
+    #[arg(long, default_value = "127.0.0.1", requires = "port")]
+    host: String,
+    /// Cap per direction: 512k, 2m, 8mbit, bytes/s, or 0/off to clear it
+    #[arg(long, short, requires = "port")]
+    bandwidth: Option<String>,
+    /// Relay to serve on, saved by --install; repeat for fallbacks
+    /// [default: $VOIDWIRE_RELAY, else the saved relays]
+    #[arg(long, value_name = "URL")]
+    relay: Vec<String>,
+    /// A systemd user unit [default on Linux]
+    #[arg(long, conflicts_with = "launchd")]
+    systemd: bool,
+    /// A launchd LaunchAgent [default on macOS]
+    #[arg(long)]
+    launchd: bool,
+    /// Write the file and print the commands that start it, instead of
+    /// printing the file
+    #[arg(long)]
+    install: bool,
+}
+
+/// Prints the unit or plist that serves `home`. With `--install`, registers
+/// the `--port` tunnel, saves the relays, writes the file and prints the
+/// commands that start it; it never runs them.
+pub fn service(home: &Path, args: ServiceArgs) -> anyhow::Result<()> {
+    // why: collecting the components drops a trailing `/` or `.`, so `h/` and
+    // `h` name the same unit, as 0.1's path.resolve made them.
+    let home: PathBuf = std::path::absolute(home)?.components().collect();
+    let registration = args
+        .port
+        .map(|port| {
+            registration(
+                args.name.as_deref(),
+                &args.host,
+                port,
+                args.bandwidth.as_deref(),
+            )
+        })
+        .transpose()?;
+    let launchd = args.launchd || (!args.systemd && cfg!(target_os = "macos"));
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let name = service_name(&home);
+    let user_home = std::env::home_dir().context("no home directory; set HOME")?;
+    let (kind, path, content) = if launchd {
+        let agents = user_home.join("Library/LaunchAgents");
+        let path = agents.join(format!("dev.voidwire.{name}.plist"));
+        ("launchd", path, render_launchd_plist(&home, &exe))
+    } else {
+        let config = std::env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty());
+        let config = config.map_or_else(|| user_home.join(".config"), PathBuf::from);
+        let path = config.join(format!("systemd/user/voidwire-{name}.service"));
+        ("systemd", path, render_systemd_unit(&home, &exe))
+    };
+    let target = |t: &Tunnel| format!("\"{}\" -> {}:{}", t.name, t.target_host, t.target_port);
+    if !args.install {
+        if let Some((tunnel, _)) = &registration {
+            println!("# --install also registers tunnel {}", target(tunnel));
+        }
+        println!("# {}", path.display());
+        print!("{content}");
+        return Ok(());
+    }
+    // why: a service runs unattended, so there is no prompt; this also
+    // creates the home, which ReadWritePaths= needs to exist.
+    let env = std::env::var("VOIDWIRE_RELAY").ok();
+    let no_prompt = None::<fn(&str) -> io::Result<String>>;
+    choose_relays(&args.relay, env.as_deref(), &home, no_prompt)?;
+    if let Some((tunnel, cap)) = &registration {
+        register(&Store::open(&store_path(&home))?, tunnel, *cap)?;
+        println!("registered tunnel {}", target(tunnel));
+    }
+    if launchd {
+        // why: launchd doesn't create the directory of StandardOutPath.
+        let logs = home.join("logs");
+        DirBuilder::new().recursive(true).mode(0o700).create(logs)?;
+    }
+    fs::create_dir_all(path.parent().context("service file path has no parent")?)?;
+    fs::write(&path, content).with_context(|| format!("writing {}", path.display()))?;
+    let shown = path.display();
+    println!(
+        "wrote {shown} ({kind}); it serves every tunnel registered in {}",
+        home.display()
+    );
+    println!("activate with:");
+    if launchd {
+        println!("  launchctl bootout gui/$(id -u) {shown} 2>/dev/null || true");
+        println!("  launchctl bootstrap gui/$(id -u) {shown}");
+    } else {
+        println!("  systemctl --user daemon-reload");
+        println!("  systemctl --user enable --now voidwire-{name}.service");
+        println!(
+            "  # optional, to start at boot without an active login session: loginctl enable-linger $USER"
+        );
+    }
+    Ok(())
+}
+
+/// The unit name for `home`: `server` for the default home, else
+/// `server-<first 8 hex digits of SHA-256(home)>`, as 0.1 named it.
+// why: one serve runs per home, so units are per home, not per tunnel, and the
+// same name as 0.1's lets an install replace a 0.1 unit for that home.
+fn service_name(home: &Path) -> String {
+    if std::path::absolute(default_home()).is_ok_and(|default| default == home) {
+        return "server".into();
+    }
+    let digest = Sha256::digest(home.as_os_str().as_encoded_bytes());
+    let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    format!("server-{hex}")
+}
+
+/// The systemd user unit that runs `<exe> serve --home <home>` and restarts it.
+pub fn render_systemd_unit(home: &Path, exe: &Path) -> String {
+    let name = service_name(home);
+    let home = home.display().to_string();
+    let exe = exe.display().to_string();
+    let exec = [exe.as_str(), "serve", "--home", &home].map(quote_exec);
+    let exec = exec.join(" ");
+    let env = quote_exec(&format!("VOIDWIRE_HOME={home}"));
+    let home = quote_exec(&home);
+    format!(
+        r#"[Unit]
+Description=voidwire "{name}" (end-to-end encrypted tunnel server)
+Documentation=https://github.com/taha-svc/voidwire
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart={exec}
+Environment={env}
+Restart=always
+RestartSec=3
+# Hardening: the daemon only needs its state directory and outbound network.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths={home}
+LimitNOFILE=4096
+
+[Install]
+WantedBy=default.target
+"#
+    )
+}
+
+/// The launchd LaunchAgent that runs `<exe> serve --home <home>`, keeps it
+/// alive and logs to `<home>/logs`.
+pub fn render_launchd_plist(home: &Path, exe: &Path) -> String {
+    let name = service_name(home);
+    let logs = home.join("logs");
+    let out = xml_escape(&logs.join(format!("{name}.out.log")).display().to_string());
+    let err = xml_escape(&logs.join(format!("{name}.err.log")).display().to_string());
+    let home = xml_escape(&home.display().to_string());
+    let exe = xml_escape(&exe.display().to_string());
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>dev.voidwire.{name}</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>{exe}</string>
+      <string>serve</string>
+      <string>--home</string>
+      <string>{home}</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+      <key>VOIDWIRE_HOME</key>
+      <string>{home}</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>{out}</string>
+    <key>StandardErrorPath</key>
+    <string>{err}</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+/// `text` with XML's five special characters escaped.
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// A word of an `ExecStart=` or `Environment=` line: bare if plain, else
+/// double-quoted with `"` and `\` escaped, as 0.1 quoted it.
+fn quote_exec(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        return word.into();
+    }
+    format!("\"{}\"", word.replace('\\', "\\\\").replace('"', "\\\""))
+}

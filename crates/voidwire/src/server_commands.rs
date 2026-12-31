@@ -92,7 +92,14 @@ pub struct LinkArgs {
 pub async fn serve(home: &Path, args: ServeArgs) -> anyhow::Result<()> {
     let registration = args
         .port
-        .map(|port| registration(&args, port))
+        .map(|port| {
+            registration(
+                args.name.as_deref(),
+                &args.host,
+                port,
+                args.bandwidth.as_deref(),
+            )
+        })
         .transpose()?;
     // why: taken before registering, since lock_server creates the home.
     let lock = match lock_server(home) {
@@ -281,7 +288,11 @@ pub fn status(home: &Path) -> anyhow::Result<()> {
 
 /// Adds `tunnel`, or updates the one with its name. A `cap` of `None` keeps
 /// an existing tunnel's cap.
-fn register(store: &Store, tunnel: &Tunnel, cap: Option<Option<u64>>) -> anyhow::Result<()> {
+pub(crate) fn register(
+    store: &Store,
+    tunnel: &Tunnel,
+    cap: Option<Option<u64>>,
+) -> anyhow::Result<()> {
     let existing = store.tunnels()?.into_iter().find(|t| t.name == tunnel.name);
     let Some(existing) = existing else {
         return Ok(store.add_tunnel(tunnel)?);
@@ -372,18 +383,23 @@ fn format_rate(bytes: u64) -> String {
 
 /// The tunnel `--port`, `--name` and `--host` describe, and the `--bandwidth`
 /// cap: `None` keeps the tunnel's cap, `Some(None)` clears it.
-fn registration(args: &ServeArgs, port: u16) -> anyhow::Result<(Tunnel, Option<Option<u64>>)> {
-    let name = args.name.as_deref().unwrap_or("web");
+pub(crate) fn registration(
+    name: Option<&str>,
+    host: &str,
+    port: u16,
+    bandwidth: Option<&str>,
+) -> anyhow::Result<(Tunnel, Option<Option<u64>>)> {
+    let name = name.unwrap_or("web");
     if !is_valid_tunnel_name(name) {
         bail!("invalid tunnel name \"{name}\" (up to 63 lowercase letters, digits, _ and -)");
     }
-    if let Err(e) = validate_target(&args.host, port) {
-        bail!("target {}:{port}: {e}", args.host);
+    if let Err(e) = validate_target(host, port) {
+        bail!("target {host}:{port}: {e}");
     }
-    let cap = args.bandwidth.as_deref().map(parse_rate).transpose()?;
+    let cap = bandwidth.map(parse_rate).transpose()?;
     let tunnel = Tunnel {
         name: name.into(),
-        target_host: args.host.trim().into(),
+        target_host: host.trim().into(),
         target_port: port,
         bandwidth: cap.flatten(),
     };

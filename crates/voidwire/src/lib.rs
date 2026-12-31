@@ -11,6 +11,7 @@ use voidwire_core::pairings::default_client_home;
 mod client_commands;
 pub mod relay_choice;
 mod server_commands;
+pub mod service;
 
 use client_commands::ConnectArgs;
 use server_commands::{LinkArgs, ServeArgs};
@@ -71,6 +72,9 @@ enum Commands {
     },
     /// List this client's pairings with their device ids
     Whoami,
+    /// Print the home's systemd user unit or launchd LaunchAgent for serve;
+    /// --install writes it
+    Service(service::ServiceArgs),
 }
 
 /// Entry point shared by the `voidwire` and `vw` binaries.
@@ -106,5 +110,6 @@ async fn dispatch(home: &Path, client_home: &Path, command: Commands) -> anyhow:
         Commands::Connect(args) => client_commands::connect(client_home, args).await,
         Commands::Probe { target } => client_commands::probe(client_home, &target).await,
         Commands::Whoami => client_commands::whoami(client_home),
+        Commands::Service(args) => service::service(home, args),
     }
 }
