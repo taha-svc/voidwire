@@ -199,7 +199,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Acceptance:** End-to-end: an HTTP request through the tunnel. Killing
   the server and starting it again: the next local connection works without
   restarting the client. 100 parallel local connections complete.
-- **Depends on:** T12, T14. **Estimate:** M. **Status:** todo
+- **Depends on:** T12, T14. **Estimate:** M. **Status:** done
 
 ### T16. Rebuild the server endpoint on network changes
 
@@ -211,7 +211,7 @@ Paths below are relative to the repo root. Core code lives in
   one rebuild, an unrelated change triggers none. After a forced rebuild the
   same server id accepts a new connection. The NAT-lab renumber check (direct
   path back within 10 s) runs in T23.
-- **Depends on:** T7, T10. **Estimate:** M. **Status:** todo
+- **Depends on:** T7, T10. **Estimate:** M. **Status:** done
 
 ## CLI
 
@@ -236,7 +236,7 @@ Paths below are relative to the repo root. Core code lives in
 - **Requirements:** R6, R8, R10. **Design:** Implementation plan.
 - **Acceptance:** CLI tests (assert_cmd) for each command and its errors.
   `status` shows relay, server id, bind mode, tunnels and caps.
-- **Depends on:** T10, T13, T17. **Estimate:** L. **Status:** todo
+- **Depends on:** T10, T13, T17. **Estimate:** L. **Status:** done
 
 ### T19. Add the client commands
 
