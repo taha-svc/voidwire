@@ -1,84 +1,99 @@
 # voidwire
 
 [![CI](https://github.com/taha-svc/voidwire/actions/workflows/ci.yml/badge.svg)](https://github.com/taha-svc/voidwire/actions/workflows/ci.yml)
-[![npm](https://img.shields.io/npm/v/voidwire)](https://www.npmjs.com/package/voidwire)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-> **Status: experimental (0.x).** The wire protocol and CLI may still change
-> between minor versions, and it has not had an independent security review.
-> See [SECURITY.md](SECURITY.md) to report a vulnerability.
+> **Status: experimental.** voidwire 2 is a rewrite in Rust with a new
+> protocol. It has not had an independent security review. See
+> [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 End-to-end encrypted access to any TCP port behind NAT. One command, `voidwire`
 (short alias `vw`), runs both ends: `voidwire serve` on the machine with the app,
-`voidwire connect <link>` wherever you want to reach it. Traffic goes through a
-relay you run, typically [Paseo's open-source relay](deploy/relay/). The relay
-is untrusted and only ever sees ciphertext. The app's machine needs no open
-ports and no public DNS. The client pins the server's static key, and the server
-only dials the fixed target registered for each tunnel name.
+`voidwire connect <link>` wherever you want to reach it. The app's machine needs
+no open ports and no public DNS.
+
+voidwire 2 runs on [iroh](https://iroh.computer), which is QUIC with hole
+punching. Both ends meet on a relay you run. When their NATs allow it, the
+connection moves to a direct UDP path and the tunnel's traffic stops crossing
+the relay. When they don't, it stays on the relay. The relay only ever sees
+encrypted QUIC packets. Each end proves its key in the TLS 1.3 handshake: the
+client checks the server id from the link, and the server only lets in device
+keys it has pinned. The server only dials the fixed target registered for each
+tunnel.
 
 ```mermaid
 flowchart LR
-    app["Local app"] -->|TCP| listener["voidwire connect<br/>127.0.0.1:port"]
-    listener <-->|"Noise NK over WSS"| relay["Your relay<br/>forwards ciphertext"]
-    relay <-->|"Noise NK over WSS"| server["voidwire serve"]
-    server -->|TCP| target["Target app<br/>127.0.0.1:target port"]
+  app["Browser or app"] -->|"TCP 127.0.0.1:8080"| client["voidwire connect"]
+  client <-->|"QUIC, direct UDP path when NATs allow"| server["voidwire serve"]
+  client <-.->|"setup and fallback"| relay["Your iroh-relay"]
+  relay <-.->|"setup and fallback"| server
+  server -->|TCP| target["Target app<br/>127.0.0.1:3000"]
 ```
 
 ## Install
 
 ```sh
-npm install -g voidwire        # or: pnpm add -g voidwire
-voidwire --help                # the same CLI is also installed as `vw`
+git clone https://github.com/taha-svc/voidwire && cd voidwire
+cargo install --locked --path crates/voidwire   # installs voidwire and vw
+voidwire --help
 ```
 
-Requires Node.js >= 20. To build from source or run the tests, see
-[CONTRIBUTING.md](CONTRIBUTING.md); for services and Docker, see the
-[CLI reference](docs/cli.md#services-and-docker).
+This needs a stable Rust toolchain. Static binaries for Linux and macOS, a
+Homebrew tap, a Docker image and an npm installer come with the 2.0 release.
 
 ## Quick start
 
-First, a relay both ends can reach. Run Paseo's open-source relay with TLS
-(details in [`deploy/relay/`](deploy/relay/README.md)). For a short test
-without one, see [Relays](docs/relays.md).
+Both ends need a relay they can reach. [`deploy/iroh-relay/`](deploy/iroh-relay/README.md)
+runs iroh-relay with Docker Compose and a Let's Encrypt certificate. It needs a
+DNS name and ports 80/tcp, 443/tcp and 7842/udp.
 
 ```sh
-cd deploy/relay && cp .env.example .env   # set RELAY_DOMAIN=relay.example.com
+cd deploy/iroh-relay && cp .env.example .env   # set RELAY_HOSTNAME and RELAY_CONTACT
 docker compose up -d
 ```
 
-On the machine that hosts the app (target stays on loopback):
+On the machine that hosts the app (the target stays on loopback):
 
 ```sh
 # Expose 127.0.0.1:3000 as tunnel "web" and print a single-use pairing link.
 # The relay is saved in the home, so later starts need no --relay.
-voidwire serve --port 3000 --name web --relay wss://relay.example.com --link
-# voidwire://v1#eyJ2IjoxLC...
+voidwire serve --port 3000 --name web --relay https://relay.example.com --link
+# voidwire://v2#eyJ2IjoyLCJzZXJ2ZXIi...
 ```
 
 On the client machine:
 
 ```sh
-voidwire connect 'voidwire://v1#...' --port 8080
-# listening on 127.0.0.1:8080 -> tunnel "web"
+voidwire connect 'voidwire://v2#...' --port 8080
+# listening on 127.0.0.1:8080 for tunnel web (server 1a2b3c4d5e)
 
 curl http://127.0.0.1:8080/
 ```
 
-The first connect generates `~/.voidwire-client/device.json` (Ed25519, 0600),
-consumes the single-use code and pins the device. Later connects with the same
-saved link reuse that device key. Mint extra links for other devices with
-`voidwire link --name web --label "laptop"`.
+The first connect uses up the link. It makes a key for this pairing, has the
+server pin it, and saves it in `~/.voidwire-client/pairings.json`.
+`voidwire connect web --port 8080` reconnects with the saved pairing. Mint a
+link for each other device with `voidwire link --name web --label laptop`.
+
+## Coming from 0.1
+
+0.1 links and homes don't work with voidwire 2, and neither does the 0.1 relay.
+`voidwire connect` refuses `voidwire://v1` links. `voidwire migrate` copies a
+0.1 home's tunnels, targets and bandwidth caps into the v2 store. Devices don't
+carry over: each one pairs again with a new link. See the
+[CLI reference](docs/cli.md#migrate).
 
 ## Documentation
 
-- [How it works](docs/how-it-works.md): relay protocol, encryption, pairing
-  links, the handshake, the mux and local state
-- [Relays](docs/relays.md): choosing a relay, running your own, and Paseo's
-  public relay
-- [CLI reference](docs/cli.md): every command and option, services and Docker
-- [Security model](docs/security-model.md): what the relay sees, and known limits
-- [Library use](docs/library.md): voidwire from Node or a browser
-- [Self-hosted relay](deploy/relay/README.md): Paseo's relay behind Caddy with TLS
+- [How it works](docs/how-it-works.md): links, enrollment, the control and
+  data streams, direct paths, and what's stored where
+- [CLI reference](docs/cli.md): every command, flag and environment variable
+- [Relays](docs/relays.md): choosing a relay, running your own, limits and
+  private relays
+- [Security model](docs/security-model.md): who learns what, and known limits
+- [Protocol v2](docs/protocol-v2.md): the full design, with the spike results
+- [Self-hosted relay](deploy/iroh-relay/README.md): iroh-relay with Docker
+  Compose
 
 ## Contributing
 
@@ -88,9 +103,11 @@ issues privately, as described in [SECURITY.md](SECURITY.md).
 
 ## Credits
 
-Built on Paseo's relay crypto and mux (Apache-2.0); see `NOTICE`. voidwire is
-an independent project, not affiliated with or endorsed by Paseo; the name
-"Paseo" appears only to credit that work and to describe relay compatibility.
+voidwire 2 is built on [iroh](https://github.com/n0-computer/iroh) and
+iroh-relay by n0 (MIT or Apache-2.0). voidwire 0.1 was built on Paseo's relay
+crypto and mux (Apache-2.0); see `NOTICE`. voidwire 2 no longer uses Paseo code
+or Paseo's relay. voidwire is an independent project, not affiliated with or
+endorsed by Paseo.
 
 ## License
 

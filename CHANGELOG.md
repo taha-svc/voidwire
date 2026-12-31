@@ -5,7 +5,83 @@ All notable changes to voidwire are listed here. The format follows
 [Semantic Versioning](https://semver.org/) (0.x: minor versions may break
 things).
 
-## [Unreleased]
+## [Unreleased]: 2.0.0
+
+voidwire 2 is a rewrite in Rust on a new protocol, built on
+[iroh](https://iroh.computer). It doesn't work with 0.1 links, homes or relays.
+The design is in [`docs/protocol-v2.md`](docs/protocol-v2.md). Static binaries,
+a Homebrew tap, a Docker image and an npm installer come with the release.
+
+### Added
+
+- Direct connections. Peers start on the relay and move to a direct UDP path
+  when their NATs allow it, then fall back to the relay when that path dies
+  and go direct again later. Live streams carry on through the switch.
+- Enrollment keys: a link's code never goes over the wire. Both sides derive a
+  one-time key from it, and the server admits that key in the TLS handshake.
+  Each pairing then gets its own client key.
+- `--relay-only` on `serve` and `connect`, so the other side never learns this
+  host's IP.
+- `--bind all|primary` on `serve` (default `primary`) and `connect` (default
+  `all`): which local addresses are offered for direct paths. With `primary`,
+  the server rebuilds its endpoint when the default route changes.
+- `serve --portmap`: ask the router for a port mapping (off by default).
+- Several `--relay` flags, or commas in `$VOIDWIRE_RELAY`, give the server and
+  its links a fallback list.
+- `voidwire migrate [--from DIR]` imports a 0.1 home's tunnels, targets and
+  caps.
+- `connect` and `probe` take the tunnel name of a saved pairing as well as a
+  link. `probe` prints the path, direct or relay, and its round trip.
+- `VOIDWIRE_RELAY_CA`: a PEM file of extra CA roots, for a relay with a private
+  CA.
+- `deploy/iroh-relay/`: iroh-relay 1.7 with Docker Compose, Let's Encrypt
+  certificates, per-connection rate limits and private metrics.
+
+### Changed
+
+- The CLI is a Rust binary (`crates/voidwire`, on `crates/voidwire-core`). The
+  `vw` alias stays.
+- Links are `voidwire://v2#` and carry the server id and `https://` relay
+  URLs. `voidwire://v1` links are refused with a message saying why.
+- Relay addresses are `https://host[:port]` or `host[:port]`, and `http://`
+  only for loopback and private hosts, instead of `wss://` and `ws://`.
+- TLS 1.3 with raw public keys on both ends replaces Noise NK and the Ed25519
+  challenge. The server decides admission in iroh's `after_handshake` hook,
+  from memory, so a stranger with the server id learns nothing in the lab
+  tests.
+- Each local TCP connection is its own QUIC stream, and QUIC flow control
+  replaces the mux, its windows and the send-buffer backpressure.
+- A changed bandwidth cap reaches the tunnel's open connections once the
+  tunnel's next connection starts, since they share one bucket.
+- Server state is `store.sqlite` (SQLite in WAL mode) and `server.key` in the
+  server home. The client home holds `pairings.json`, with one key per server
+  and tunnel, instead of one `device.json`.
+- `status` shows the server id, the saved relays, whether `serve` runs and the
+  last network options, instead of the route and key fingerprint.
+- `whoami` lists each pairing with its device id.
+
+### Removed
+
+- Paseo's relay protocol and `rt-*` routes, with `rotate-route`. Key rotation
+  (`rotate-key` in the design) isn't in 2.0.
+- `connect --channels`: QUIC streams replace relay channels.
+- `--relay paseo`. voidwire 2 doesn't use Paseo code or Paseo's relay.
+- `service --print`: `service` prints unless given `--install`.
+- The TypeScript library (`voidwire/client`, `openTunnelWire`, `listen`) and
+  `docs/library.md`.
+
+### Upgrading from 0.1
+
+1. Stop the 0.1 server or service.
+2. Run your own iroh-relay (see `deploy/iroh-relay/`).
+3. Run `voidwire migrate`. It copies the tunnels, targets and caps of the home
+   and leaves the 0.1 files as they were.
+4. Start `voidwire serve --relay https://relay.example.com`. The relay is saved
+   for later starts. With a service, run
+   `voidwire service --relay https://relay.example.com --install` instead. The
+   unit has the same name as 0.1's for that home, so it replaces it.
+5. Mint a link for each device with `voidwire link --name <tunnel>`. Devices
+   and codes don't carry over, because the server's key changed.
 
 ## [0.1.1] - 2026-12-30
 
