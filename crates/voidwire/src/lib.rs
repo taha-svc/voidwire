@@ -8,6 +8,7 @@ use voidwire_core::home::default_home;
 
 pub mod relay_choice;
 mod server_commands;
+pub mod service;
 
 use server_commands::{LinkArgs, ServeArgs};
 
@@ -54,6 +55,9 @@ enum Commands {
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=1000))]
         limit: u32,
     },
+    /// Print the home's systemd user unit or launchd LaunchAgent for serve;
+    /// --install writes it
+    Service(service::ServiceArgs),
 }
 
 /// Entry point shared by the `voidwire` and `vw` binaries.
@@ -80,5 +84,6 @@ async fn dispatch(home: &Path, command: Commands) -> anyhow::Result<()> {
         Commands::Revoke { name, device } => server_commands::revoke(home, &name, &device),
         Commands::Status => server_commands::status(home),
         Commands::Audit { limit } => server_commands::audit(home, limit),
+        Commands::Service(args) => service::service(home, args),
     }
 }
