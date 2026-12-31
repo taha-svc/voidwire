@@ -1,0 +1,31 @@
+# iroh relay for voidwire 2.
+#
+#   cp .env.example .env    # set RELAY_HOSTNAME and RELAY_CONTACT
+#   docker compose up -d
+#   curl https://$RELAY_HOSTNAME/healthz
+#
+# Settings live in config.toml. See README.md for ports, DNS and limits.
+
+services:
+  iroh-relay:
+    # Matches the iroh crate (1.7). The digest is the multi-arch index.
+    image: n0computer/iroh-relay:v1.7.0@sha256:078355bb51c14833cdf023563767df6e76d72d08f19c47e983c27608b4f229c0
+    restart: unless-stopped
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+      - "7842:7842/udp"
+    volumes:
+      - ./config.toml:/etc/iroh-relay/config.toml:ro
+      - ./certs:/certs
+    # why: iroh-relay reads only its TOML file, so fill config.toml's
+    # @RELAY_*@ values from .env before starting it.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        sed -e 's|@RELAY_HOSTNAME@|${RELAY_HOSTNAME:?set RELAY_HOSTNAME in .env}|'
+        -e 's|@RELAY_CONTACT@|${RELAY_CONTACT:?set RELAY_CONTACT in .env}|'
+        -e 's|@RELAY_CERT_MODE@|${RELAY_CERT_MODE:-LetsEncrypt}|'
+        /etc/iroh-relay/config.toml > /tmp/config.toml &&
+        exec /iroh-relay --config-path /tmp/config.toml
