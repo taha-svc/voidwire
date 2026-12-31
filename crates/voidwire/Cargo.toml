@@ -29,5 +29,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
+# server: an in-process relay for the serve tests.
+iroh-relay = { workspace = true, features = ["server"] }
 predicates.workspace = true
 tempfile.workspace = true
