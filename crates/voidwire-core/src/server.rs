@@ -9,6 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::tls::CaTlsConfig;
 use iroh::{Endpoint, EndpointId, PublicKey, RelayMap};
+use n0_future::task::AbortOnDropHandle;
+use netwatch::interfaces::State;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::admission::{Admission, Admitted};
@@ -22,6 +24,7 @@ use crate::endpoint::{self, ALPN, BindMode, EndpointOptions, PrimaryBindError};
 use crate::enroll::{enrollment_key, new_code, verify_enroll};
 use crate::home::{HomeError, load_or_create_server_key};
 use crate::link::{Link, RelayEntry};
+use crate::netchange::{POLL_INTERVAL, Primary, needs_rebuild, primary};
 use crate::revoke::revoked;
 use crate::store::{Store, StoreError};
 use crate::streams::serve_stream;
@@ -110,12 +113,18 @@ pub struct TunnelCtx {
 
 /// A running server.
 pub struct Server {
-    endpoint: Endpoint,
     shared: Arc<Shared>,
+    /// The `--bind primary` watcher, aborted with the server.
+    watch: Option<AbortOnDropHandle<()>>,
 }
 
 struct Shared {
     id: EndpointId,
+    /// The current endpoint; a rebuild replaces it.
+    endpoint: Mutex<Endpoint>,
+    /// What the endpoint is built from. why: held through a rebuild and by
+    /// shutdown, so the two never overlap.
+    rebuild: tokio::sync::Mutex<EndpointOptions>,
     hello_timeout: Duration,
     max_pending: usize,
     /// Connections that haven't sent their first message, oldest first.
@@ -136,7 +145,7 @@ impl Server {
         let path = store_path(&options.home);
         let store = Store::open(&path)?;
         let admission = Admission::open(&path)?;
-        let endpoint = endpoint::builder(EndpointOptions {
+        let endpoint_options = EndpointOptions {
             relays: options.relays,
             secret_key,
             alpns: vec![ALPN.to_vec()],
@@ -144,13 +153,18 @@ impl Server {
             bind: options.bind,
             portmap: options.portmap,
             ca_tls_config: options.ca_tls_config,
-        })
-        .await?
-        .hooks(admission.clone())
-        .bind()
-        .await?;
+        };
+        // why: read before binding, so a change while binding still counts as one.
+        let bound = if options.bind == BindMode::Primary && !options.relay_only {
+            Some(primary(&State::new().await))
+        } else {
+            None
+        };
+        let endpoint = bind(endpoint_options.clone(), &admission).await?;
         let shared = Arc::new(Shared {
             id: endpoint.id(),
+            endpoint: Mutex::new(endpoint.clone()),
+            rebuild: tokio::sync::Mutex::new(endpoint_options),
             hello_timeout: options.hello_timeout,
             max_pending: options.max_pending,
             pending: Mutex::default(),
@@ -159,21 +173,70 @@ impl Server {
             store: Mutex::new(store),
             buckets: Mutex::default(),
         });
-        tokio::spawn(accept_loop(endpoint.clone(), shared.clone()));
-        Ok(Self { endpoint, shared })
+        tokio::spawn(accept_loop(endpoint, shared.clone()));
+        let watch = bound.map(|bound| {
+            AbortOnDropHandle::new(tokio::spawn(watch_primary(shared.clone(), bound)))
+        });
+        Ok(Self { shared, watch })
     }
 
-    /// The server's endpoint, for its id and addresses.
-    pub fn endpoint(&self) -> &Endpoint {
-        &self.endpoint
+    /// The server's current endpoint, for its id and addresses. A rebuild
+    /// replaces it; the id stays.
+    pub fn endpoint(&self) -> Endpoint {
+        self.shared.endpoint.lock().unwrap().clone()
+    }
+
+    /// Rebuilds the endpoint as a `--bind primary` network change does: binds
+    /// a new one with the same key, relays and hooks, then closes the old one,
+    /// dropping its connections. Clients reconnect.
+    pub async fn rebuild_endpoint(&self) -> Result<(), ServerError> {
+        rebuild(&self.shared).await
     }
 
     /// Closes every connection with code 4, shutting down, then the endpoint.
     pub async fn shutdown(self) {
+        let _rebuild = self.shared.rebuild.lock().await;
+        drop(self.watch);
         for conn in self.shared.live.lock().unwrap().values() {
             conn.close(CLOSE_SHUTTING_DOWN, b"shutting down");
         }
-        self.endpoint.close().await;
+        let endpoint = self.shared.endpoint.lock().unwrap().clone();
+        endpoint.close().await;
+    }
+}
+
+/// Binds a server endpoint from `options` with the admission hook.
+async fn bind(options: EndpointOptions, admission: &Admission) -> Result<Endpoint, ServerError> {
+    let builder = endpoint::builder(options).await?;
+    Ok(builder.hooks(admission.clone()).bind().await?)
+}
+
+/// Swaps in a freshly bound endpoint and accepts on it, then closes the old one.
+// why: binding first keeps the old endpoint serving if the bind fails.
+async fn rebuild(shared: &Arc<Shared>) -> Result<(), ServerError> {
+    let options = shared.rebuild.lock().await;
+    let endpoint = bind(options.clone(), &shared.admission).await?;
+    let old = std::mem::replace(&mut *shared.endpoint.lock().unwrap(), endpoint.clone());
+    tokio::spawn(accept_loop(endpoint, shared.clone()));
+    old.close().await;
+    Ok(())
+}
+
+/// Polls the interface state and rebuilds the endpoint when the primary
+/// differs from `bound`, the one it was bound for.
+async fn watch_primary(shared: Arc<Shared>, mut bound: Option<Primary>) {
+    loop {
+        tokio::time::sleep(POLL_INTERVAL).await;
+        let now = primary(&State::new().await);
+        if !needs_rebuild(bound.as_ref(), now.as_ref()) {
+            continue;
+        }
+        tracing::info!("server: default route now {now:?}, rebuilding the endpoint");
+        match rebuild(&shared).await {
+            Ok(()) => bound = now,
+            // why: `bound` stays, so the next poll tries again.
+            Err(e) => tracing::warn!("server: rebuilding the endpoint failed: {e}"),
+        }
     }
 }
 
