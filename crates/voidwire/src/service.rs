@@ -13,6 +13,7 @@ use voidwire_core::home::default_home;
 use voidwire_core::server::store_path;
 use voidwire_core::store::{Store, Tunnel};
 
+use crate::relay_ca::{RELAY_CA_ENV, relay_ca_path, relay_ca_tls_config};
 use crate::relay_choice::choose_relays;
 use crate::server_commands::{register, registration};
 
@@ -65,6 +66,10 @@ pub fn service(home: &Path, args: ServiceArgs) -> anyhow::Result<()> {
             )
         })
         .transpose()?;
+    // why: checked now, so the service doesn't restart forever on a bad file.
+    relay_ca_tls_config()?;
+    let relay_ca = relay_ca_path().map(std::path::absolute).transpose()?;
+    let relay_ca = relay_ca.as_deref();
     let launchd = args.launchd || (!args.systemd && cfg!(target_os = "macos"));
     let exe = std::env::current_exe()?.canonicalize()?;
     let name = service_name(&home);
@@ -72,12 +77,12 @@ pub fn service(home: &Path, args: ServiceArgs) -> anyhow::Result<()> {
     let (kind, path, content) = if launchd {
         let agents = user_home.join("Library/LaunchAgents");
         let path = agents.join(format!("dev.voidwire.{name}.plist"));
-        ("launchd", path, render_launchd_plist(&home, &exe))
+        ("launchd", path, render_launchd_plist(&home, &exe, relay_ca))
     } else {
         let config = std::env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty());
         let config = config.map_or_else(|| user_home.join(".config"), PathBuf::from);
         let path = config.join(format!("systemd/user/voidwire-{name}.service"));
-        ("systemd", path, render_systemd_unit(&home, &exe))
+        ("systemd", path, render_systemd_unit(&home, &exe, relay_ca))
     };
     let target = |t: &Tunnel| format!("\"{}\" -> {}:{}", t.name, t.target_host, t.target_port);
     if !args.install {
@@ -136,14 +141,19 @@ fn service_name(home: &Path) -> String {
     format!("server-{hex}")
 }
 
-/// The systemd user unit that runs `<exe> serve --home <home>` and restarts it.
-pub fn render_systemd_unit(home: &Path, exe: &Path) -> String {
+/// The systemd user unit that runs `<exe> serve --home <home>` and restarts it,
+/// with `VOIDWIRE_RELAY_CA=<relay_ca>` if given.
+pub fn render_systemd_unit(home: &Path, exe: &Path, relay_ca: Option<&Path>) -> String {
     let name = service_name(home);
     let home = home.display().to_string();
     let exe = exe.display().to_string();
     let exec = [exe.as_str(), "serve", "--home", &home].map(quote_exec);
     let exec = exec.join(" ");
     let env = quote_exec(&format!("VOIDWIRE_HOME={home}"));
+    let ca = relay_ca.map(|ca| format!("{RELAY_CA_ENV}={}", ca.display()));
+    let ca = ca.map_or_else(String::new, |ca| {
+        format!("Environment={}\n", quote_exec(&ca))
+    });
     let home = quote_exec(&home);
     format!(
         r#"[Unit]
@@ -156,7 +166,7 @@ Wants=network-online.target
 Type=simple
 ExecStart={exec}
 Environment={env}
-Restart=always
+{ca}Restart=always
 RestartSec=3
 # Hardening: the daemon only needs its state directory and outbound network.
 NoNewPrivileges=true
@@ -172,14 +182,19 @@ WantedBy=default.target
 }
 
 /// The launchd LaunchAgent that runs `<exe> serve --home <home>`, keeps it
-/// alive and logs to `<home>/logs`.
-pub fn render_launchd_plist(home: &Path, exe: &Path) -> String {
+/// alive and logs to `<home>/logs`, with `VOIDWIRE_RELAY_CA=<relay_ca>` if
+/// given.
+pub fn render_launchd_plist(home: &Path, exe: &Path, relay_ca: Option<&Path>) -> String {
     let name = service_name(home);
     let logs = home.join("logs");
     let out = xml_escape(&logs.join(format!("{name}.out.log")).display().to_string());
     let err = xml_escape(&logs.join(format!("{name}.err.log")).display().to_string());
     let home = xml_escape(&home.display().to_string());
     let exe = xml_escape(&exe.display().to_string());
+    let ca = relay_ca.map(|ca| xml_escape(&ca.display().to_string()));
+    let ca = ca.map_or_else(String::new, |ca| {
+        format!("      <key>{RELAY_CA_ENV}</key>\n      <string>{ca}</string>\n")
+    });
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -198,7 +213,7 @@ pub fn render_launchd_plist(home: &Path, exe: &Path) -> String {
     <dict>
       <key>VOIDWIRE_HOME</key>
       <string>{home}</string>
-    </dict>
+{ca}    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

@@ -15,6 +15,8 @@ use voidwire_core::link::Link;
 use voidwire_core::listener::listen;
 use voidwire_core::pairings::{self, Pairing};
 
+use crate::relay_ca::relay_ca_tls_config;
+
 /// `connect`'s arguments.
 #[derive(Args)]
 pub struct ConnectArgs {
@@ -47,7 +49,7 @@ pub async fn connect(home: &Path, args: ConnectArgs) -> anyhow::Result<()> {
     let options = ClientOptions {
         relay_only: args.relay_only,
         bind,
-        ..ClientOptions::default()
+        ca_tls_config: relay_ca_tls_config()?,
     };
     let pairing = pairing(home, &args.target, &options).await?;
     let (tunnel, server) = (pairing.tunnel.clone(), pairing.server.fmt_short());
@@ -67,7 +69,10 @@ pub async fn connect(home: &Path, args: ConnectArgs) -> anyhow::Result<()> {
 /// `probe`: connects once, prints what `ready` granted, then whether the
 /// selected path is direct or through the relay, and its round trip.
 pub async fn probe(home: &Path, target: &str) -> anyhow::Result<()> {
-    let options = ClientOptions::default();
+    let options = ClientOptions {
+        ca_tls_config: relay_ca_tls_config()?,
+        ..ClientOptions::default()
+    };
     let pairing = pairing(home, target, &options).await?;
     let ready = client::connect(&pairing, &options).await?;
     let bandwidth = ready.bandwidth.map_or("none".into(), |b| {

@@ -10,6 +10,7 @@ use voidwire_core::pairings::default_client_home;
 
 mod client_commands;
 mod migrate;
+mod relay_ca;
 pub mod relay_choice;
 mod server_commands;
 pub mod service;

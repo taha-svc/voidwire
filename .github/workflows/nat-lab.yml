@@ -1,0 +1,22 @@
+name: NAT lab
+
+# Opt-in: the Docker NAT lab (lab/lab.sh) with the real voidwire binary and
+# the pinned iroh-relay image. Each scenario prints a PASS or FAIL line.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            spikes/iroh-tcp -> target
+      - run: timeout 1800 lab/lab.sh run

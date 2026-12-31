@@ -117,7 +117,11 @@ async fn bind_primary(b: Builder) -> Result<Builder, PrimaryBindError> {
 
 /// Path timers and stream limits from "Transport settings".
 fn transport_config() -> QuicTransportConfig {
+    // why: the relay path is never abandoned while it is the last path, so
+    // only this timeout notices a hard-killed peer (noq's default: 30 s); 15 s
+    // still rides out a relay restart and its reconnect.
     QuicTransportConfig::builder()
+        .max_idle_timeout(Some(VarInt::from_u32(15_000).into()))
         .default_path_max_idle_timeout(Duration::from_secs(5))
         .default_path_keep_alive_interval(Duration::from_secs(2))
         .keep_alive_interval(Duration::from_secs(2))

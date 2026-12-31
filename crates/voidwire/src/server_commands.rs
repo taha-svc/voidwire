@@ -16,6 +16,7 @@ use voidwire_core::server::{Server, ServerOptions, mint_link, store_path};
 use voidwire_core::store::{Store, StoreError, Tunnel};
 use voidwire_core::target::validate_target;
 
+use crate::relay_ca::relay_ca_tls_config;
 use crate::relay_choice::{choose_relays, terminal_prompt};
 
 /// `<home>/serve-options`: the last serve's `--bind`, `--relay-only` and
@@ -158,6 +159,7 @@ pub async fn serve(home: &Path, args: ServeArgs) -> anyhow::Result<()> {
         relay_only: args.relay_only,
         bind,
         portmap: args.portmap,
+        ca_tls_config: relay_ca_tls_config()?,
         ..ServerOptions::new(home.into(), relay_map(&relays))
     };
     let server = Server::spawn(options).await?;

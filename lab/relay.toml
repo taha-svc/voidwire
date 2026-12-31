@@ -1,0 +1,11 @@
+# iroh-relay configuration for the NAT lab: the relay at 10.99.0.10, with a
+# certificate from the lab's own CA in /lab (lab.sh makes both), and QUIC
+# address discovery on UDP 7842 as on a real relay.
+enable_quic_addr_discovery = true
+enable_metrics = false
+access = "everyone"
+relay_urls = ["https://10.99.0.10/"]
+
+[tls]
+cert_mode = "Manual"
+cert_dir = "/lab"
