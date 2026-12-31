@@ -5,3 +5,9 @@
 *.sqlite.tmp-*
 /target/
 .worktrees/
+# Written by npm/prepare.mjs and the release job, and the shim's download.
+npm/checksums.json
+npm/LICENSE
+npm/NOTICE
+npm/binary/
+*.tgz

@@ -28,7 +28,8 @@
   },
   "files": [
     "bin/",
-    "checksums.json"
+    "checksums.json",
+    "NOTICE"
   ],
   "scripts": {
     "postinstall": "node -e \"require('./bin/voidwire.js').postinstall()\""

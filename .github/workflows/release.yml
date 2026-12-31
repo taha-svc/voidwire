@@ -123,6 +123,7 @@ jobs:
       - name: npm tarball
         run: |
           node npm/prepare.mjs "$VERSION" dist/SHA256SUMS
+          cp LICENSE NOTICE npm/
           npm pack ./npm --pack-destination dist
           test -f "dist/voidwire-$VERSION.tgz"
       - name: Release notes

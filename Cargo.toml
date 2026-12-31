@@ -37,3 +37,7 @@ clap = { version = "4", features = ["derive", "env"] }
 tempfile = "3"
 assert_cmd = "2"
 predicates = "3"
+
+[profile.release]
+# Release binaries ship stripped (about 27 MB unstripped).
+strip = true
