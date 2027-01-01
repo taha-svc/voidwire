@@ -7,6 +7,17 @@ things).
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-31
+
+### Added
+
+- Default relay fallback (`https://relay.voidwire.dev/`) when no `--relay`,
+  `VOIDWIRE_RELAY`, or saved `<home>/relays` is configured.
+- Risk notice and explicit consent before using the default shared relay
+  (metadata visibility, best-effort availability, and alpha/unreviewed status):
+  interactive `serve` prompts `[y/N]`, and non-interactive `serve` and
+  `service --install` require `--accept-default-relay`.
+
 ## [0.2.2] - 2026-12-31
 
 Security fixes from a review of 0.2.1. None lets a stranger in: strangers are

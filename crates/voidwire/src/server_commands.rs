@@ -17,7 +17,7 @@ use voidwire_core::store::{Store, StoreError, Tunnel};
 use voidwire_core::target::validate_target;
 
 use crate::relay_ca::relay_ca_tls_config;
-use crate::relay_choice::{choose_relays, read_saved_relays};
+use crate::relay_choice::{choose_relays, read_saved_relays, terminal_prompt};
 
 /// `<home>/serve-options`: the last serve's `--bind`, `--relay-only` and
 /// `--portmap`, for `status`.
@@ -43,9 +43,13 @@ pub struct ServeArgs {
     bandwidth: Option<String>,
     /// Relay to serve on (https://host[:port], or http:// on a private host);
     /// repeat for fallbacks [default: $VOIDWIRE_RELAY, saved relays, or
-    /// https://relay.voidwire.dev]
+    /// https://relay.voidwire.dev with risk acceptance]
     #[arg(long, value_name = "URL")]
     relay: Vec<String>,
+    /// Accept the risks of using the default shared relay
+    /// (https://relay.voidwire.dev) when no relay is configured
+    #[arg(long)]
+    accept_default_relay: bool,
     /// Reach devices only through the relay, so none learns this host's IP
     #[arg(long)]
     relay_only: bool,
@@ -151,7 +155,13 @@ pub async fn serve(home: &Path, args: ServeArgs) -> anyhow::Result<()> {
         bail!("no tunnels registered; pass --port <port> [--name web]");
     }
     let env = std::env::var("VOIDWIRE_RELAY").ok();
-    let relays = choose_relays(&args.relay, env.as_deref(), home)?;
+    let relays = choose_relays(
+        &args.relay,
+        env.as_deref(),
+        home,
+        args.accept_default_relay,
+        terminal_prompt(),
+    )?;
     let (bind, bind_name) = match args.bind {
         Bind::All => (BindMode::All, "all"),
         Bind::Primary => (BindMode::Primary, "primary"),
