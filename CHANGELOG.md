@@ -5,7 +5,7 @@ All notable changes to voidwire are listed here. The format follows
 [Semantic Versioning](https://semver.org/) (0.x: minor versions may break
 things).
 
-## [Unreleased]
+## [0.2.4] - 2026-12-31
 
 ### Added
 
