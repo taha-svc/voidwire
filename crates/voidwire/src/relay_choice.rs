@@ -96,7 +96,8 @@ fn confirm_default_relay(
     let Some(mut prompt) = prompt else {
         return Ok(false);
     };
-    let text = format!("{DEFAULT_RELAY_NOTICE}\n\nUse the default relay and accept these risks? [y/N]: ");
+    let text =
+        format!("{DEFAULT_RELAY_NOTICE}\n\nUse the default relay and accept these risks? [y/N]: ");
     let answer = prompt(&text)?;
     let normalized = answer.trim().to_ascii_lowercase();
     Ok(matches!(normalized.as_str(), "y" | "yes"))
@@ -246,7 +247,10 @@ mod tests {
             }),
         )
         .unwrap_err();
-        assert!(shown.contains("Risks of using the default relay:"), "{shown}");
+        assert!(
+            shown.contains("Risks of using the default relay:"),
+            "{shown}"
+        );
         assert!(err.to_string().contains("Default relay not accepted"));
         assert!(!home.join("relays").exists());
 
@@ -286,8 +290,8 @@ mod tests {
     fn http_relay_is_refused_unless_local_wherever_it_comes_from() {
         let home = tempfile::tempdir().unwrap();
         let public = "http://relay.example.com";
-        let err = choose_relays(&[public.to_owned()], None, home.path(), false, no_prompt())
-            .unwrap_err();
+        let err =
+            choose_relays(&[public.to_owned()], None, home.path(), false, no_prompt()).unwrap_err();
         assert!(err.to_string().starts_with("--relay: "), "{err}");
         assert!(
             err.to_string()
