@@ -1,5 +1,5 @@
-//! The server commands: `serve`, `link`, `devices`, `revoke`, `status` and
-//! `audit`.
+//! The server commands: `serve`, `link`, `devices`, `revoke`, `rotate-key`,
+//! `status` and `audit`.
 
 use std::fs;
 use std::io;
@@ -10,7 +10,10 @@ use anyhow::{Context, anyhow, bail};
 use clap::{Args, ValueEnum};
 use tokio::signal::unix::{SignalKind, signal};
 use voidwire_core::endpoint::BindMode;
-use voidwire_core::home::{HomeError, load_or_create_server_key, lock_server};
+use voidwire_core::home::{
+    HomeError, load_old_server_key, load_or_create_server_key, lock_key_exclusive, lock_key_shared,
+    lock_server, remove_old_server_key_if_matches, rotate_server_key,
+};
 use voidwire_core::link::{RelayEntry, is_valid_tunnel_name, relay_map};
 use voidwire_core::server::{Server, ServerOptions, mint_link, store_path};
 use voidwire_core::store::{Store, StoreError, Tunnel};
@@ -25,6 +28,9 @@ const SERVE_OPTIONS: &str = "serve-options";
 
 /// Seconds a pairing link stays usable unless `--ttl` says otherwise.
 const LINK_TTL: u64 = 600;
+
+/// Maximum grace period accepted by `rotate-key --grace`: 90 days.
+const MAX_GRACE_SECS: u64 = 90 * 86_400;
 
 /// `serve`'s flags.
 #[derive(Args)]
@@ -92,6 +98,23 @@ pub struct LinkArgs {
     /// Label for the device that uses the link
     #[arg(long)]
     label: Option<String>,
+}
+
+/// `rotate-key`'s flags.
+#[derive(Args)]
+pub struct RotateKeyArgs {
+    /// Keep the old key serving redirects for this long (e.g. 7d, 24h, 30m,
+    /// 600s, or 0/off/none for immediate cutover; max 90d)
+    #[arg(long, default_value = "7d", conflicts_with = "end_grace")]
+    grace: String,
+    /// End an active grace period early and delete server.key.old without
+    /// minting another key
+    #[arg(long)]
+    end_grace: bool,
+    /// Also revoke every pinned device across all tunnels (requires
+    /// --grace 0/off/none)
+    #[arg(long, conflicts_with = "end_grace")]
+    revoke_devices: bool,
 }
 
 /// Registers the `--port` tunnel, if any, then serves every tunnel in `home`.
@@ -167,6 +190,7 @@ pub async fn serve(home: &Path, args: ServeArgs) -> anyhow::Result<()> {
         Bind::Primary => (BindMode::Primary, "primary"),
     };
     let options = ServerOptions {
+        relay_entries: Some(relays.clone()),
         relay_only: args.relay_only,
         bind,
         portmap: args.portmap,
@@ -251,6 +275,100 @@ pub fn revoke(home: &Path, tunnel: &str, device: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `rotate-key`: replaces the server key, optionally keeping the old key
+/// alive for a grace period to redirect pinned devices, or ends an active
+/// grace period early.
+pub fn rotate_key(home: &Path, args: RotateKeyArgs) -> anyhow::Result<()> {
+    let mut store = open_store(home)?;
+    let key_lock = lock_key_exclusive(home)?;
+    if args.end_grace {
+        let active =
+            store
+                .key_rotation()?
+                .and_then(|rot| match (rot.old_server, rot.grace_until) {
+                    (Some(old_id), Some(_until)) => Some(old_id),
+                    _ => None,
+                });
+        if let Some(old_id) = active {
+            remove_old_server_key_if_matches(home, &old_id, &key_lock)?;
+            store.end_key_rotation_grace()?;
+            println!("grace period ended; removed old key {old_id}");
+            println!("a running serve stops the old endpoint within a couple of seconds");
+        } else {
+            if let Some(stale) = load_old_server_key(home)? {
+                remove_old_server_key_if_matches(home, &stale.public(), &key_lock)?;
+            }
+            println!("no active grace period");
+        }
+        return Ok(());
+    }
+    let grace = parse_grace(&args.grace)?;
+    if args.revoke_devices && grace.is_some() {
+        bail!("--revoke-devices requires --grace 0 (or off/none)");
+    }
+    let current_now = now();
+    let prev_grace = store
+        .key_rotation()?
+        .filter(|r| r.old_server.is_some() && r.grace_until.is_some_and(|u| u > current_now));
+    let (old_key, new_key) =
+        rotate_server_key(home, grace.is_some(), &key_lock).map_err(|e| match e {
+            HomeError::NoKey(p) => {
+                anyhow!("no server key at {}; run voidwire serve first", p.display())
+            }
+            e => e.into(),
+        })?;
+    let grace_until = grace.map(|secs| current_now + secs as i64);
+    let summary = store.record_key_rotation(
+        &old_key.public(),
+        &new_key.public(),
+        grace_until,
+        args.revoke_devices,
+    )?;
+    println!(
+        "server key rotated: {} -> {}",
+        old_key.public(),
+        new_key.public()
+    );
+    if let (Some(secs), Some(until)) = (grace, summary.grace_until) {
+        println!(
+            "grace key active until {} ({})",
+            utc(until),
+            format_grace(secs)
+        );
+    } else {
+        println!("old key removed immediately (no grace period)");
+    }
+    if let Some(prev_old) = prev_grace.and_then(|p| p.old_server) {
+        println!("previous grace key {prev_old} was replaced; devices still on it need a new link");
+    }
+    if summary.cancelled_enrollments > 0 {
+        let noun = if summary.cancelled_enrollments == 1 {
+            "link"
+        } else {
+            "links"
+        };
+        println!(
+            "cancelled {} unused pairing {noun}",
+            summary.cancelled_enrollments
+        );
+    }
+    if args.revoke_devices {
+        let noun = if summary.revoked_devices == 1 {
+            "device"
+        } else {
+            "devices"
+        };
+        println!(
+            "revoked {} {noun} across all tunnels; every device needs a new link",
+            summary.revoked_devices
+        );
+    } else if grace.is_none() {
+        println!("every device needs a new link from `voidwire link`");
+    }
+    println!("a running serve picks this up within a couple of seconds");
+    Ok(())
+}
+
 /// `audit`: the newest `limit` audit log entries, newest first.
 pub fn audit(home: &Path, limit: u32) -> anyhow::Result<()> {
     let entries = open_store(home)?.audit(limit)?;
@@ -283,6 +401,13 @@ pub fn status(home: &Path) -> anyhow::Result<()> {
     };
     println!("home        {}", home.display());
     println!("server id   {server}");
+    if let Some(rot) = store.key_rotation()?
+        && let (Some(old_id), Some(until)) = (rot.old_server, rot.grace_until)
+        && until > now()
+        && load_old_server_key(home)?.is_some_and(|k| k.public() == old_id)
+    {
+        println!("grace key   {old_id} (until {})", utc(until));
+    }
     println!("relays      {relays}");
     println!("serve       {running}");
     println!("network     {options}");
@@ -327,6 +452,9 @@ fn print_link(
     label: Option<String>,
 ) -> anyhow::Result<()> {
     find_tunnel(store, tunnel)?;
+    // why: serialize with rotate-key so the minted link's server id matches
+    // the active key when enrollment is recorded.
+    let _key_lock = lock_key_shared(home)?;
     let server = load_or_create_server_key(home)?.public();
     let link = mint_link(
         store,
@@ -442,6 +570,53 @@ fn parse_rate(input: &str) -> anyhow::Result<Option<u64>> {
     Ok(Some(bytes))
 }
 
+/// Parses a `--grace` duration into seconds. `0`, `off` and `none` return
+/// `None` (immediate cutover). Non-zero values accept `s`, `m`, `h`, `d` or
+/// plain integer seconds, up to 90 days.
+fn parse_grace(input: &str) -> anyhow::Result<Option<u64>> {
+    let lower = input.trim().to_ascii_lowercase();
+    if matches!(lower.as_str(), "0" | "off" | "none") {
+        return Ok(None);
+    }
+    let bad = || anyhow!("invalid --grace \"{input}\" (try 7d, 24h, 30m, 600s, or 0/off; max 90d)");
+    let (digits, factor) = if let Some(rest) = lower.strip_suffix('s') {
+        (rest, 1u64)
+    } else if let Some(rest) = lower.strip_suffix('m') {
+        (rest, 60u64)
+    } else if let Some(rest) = lower.strip_suffix('h') {
+        (rest, 3_600u64)
+    } else if let Some(rest) = lower.strip_suffix('d') {
+        (rest, 86_400u64)
+    } else {
+        (lower.as_str(), 1u64)
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    let secs = digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(factor))
+        .ok_or_else(bad)?;
+    if !(1..=MAX_GRACE_SECS).contains(&secs) {
+        return Err(bad());
+    }
+    Ok(Some(secs))
+}
+
+/// Formats a non-zero grace period in seconds using the largest exact unit.
+fn format_grace(secs: u64) -> String {
+    if secs.is_multiple_of(86_400) {
+        format!("{}d", secs / 86_400)
+    } else if secs.is_multiple_of(3_600) {
+        format!("{}h", secs / 3_600)
+    } else if secs.is_multiple_of(60) {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
 /// Unix seconds as `YYYY-MM-DDTHH:MM:SSZ`.
 // why: Howard Hinnant's civil_from_days; the workspace has no date crate.
 fn utc(unix: i64) -> String {
@@ -476,5 +651,42 @@ mod tests {
         assert_eq!(utc(1_700_000_000), "2023-11-14T22:13:20Z");
         assert_eq!(utc(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(utc(4_102_444_799), "2099-12-31T23:59:59Z");
+    }
+
+    #[test]
+    fn parse_grace_accepts_units_zero_and_rejects_bad_values() {
+        assert_eq!(parse_grace("0").unwrap(), None);
+        assert_eq!(parse_grace(" off ").unwrap(), None);
+        assert_eq!(parse_grace("NONE").unwrap(), None);
+        assert_eq!(parse_grace("1s").unwrap(), Some(1));
+        assert_eq!(parse_grace("600").unwrap(), Some(600));
+        assert_eq!(parse_grace("30m").unwrap(), Some(1_800));
+        assert_eq!(parse_grace("24h").unwrap(), Some(86_400));
+        assert_eq!(parse_grace("7d").unwrap(), Some(604_800));
+        assert_eq!(parse_grace("90d").unwrap(), Some(7_776_000));
+        for bad in [
+            "",
+            " ",
+            "0s",
+            "0d",
+            "0.5d",
+            "91d",
+            "-5s",
+            "abc",
+            "d",
+            "9999999999999999999999d",
+        ] {
+            assert!(parse_grace(bad).is_err(), "expected error for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn format_grace_picks_largest_exact_unit() {
+        assert_eq!(format_grace(7 * 86_400), "7d");
+        assert_eq!(format_grace(86_400), "1d");
+        assert_eq!(format_grace(2 * 3_600), "2h");
+        assert_eq!(format_grace(90 * 60), "90m");
+        assert_eq!(format_grace(61), "61s");
+        assert_eq!(format_grace(1), "1s");
     }
 }

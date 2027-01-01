@@ -64,10 +64,12 @@ disk or network. That is also why a new device enrolls with a key the hook can
 recognize, instead of sending its code after the handshake.
 
 The fast rejection still wins a race that iroh doesn't promise. Treat the
-server id as private: a stranger who has it can try. voidwire 0.2 has no
-command to replace the server key, so a leaked id stays valid.
-`serve --relay-only` is the only setting that guarantees the server's IP stays
-private.
+server id as private: a stranger who has it can try. If an id leaks, run
+`voidwire rotate-key` to replace it (with a relay-only grace endpoint so
+pinned devices migrate; see [key-rotation.md](key-rotation.md)). If
+`server.key` itself was compromised, run `voidwire rotate-key --grace 0
+--revoke-devices`. `serve --relay-only` is the only setting that guarantees
+the server's IP stays private.
 
 ## What the relay sees
 
@@ -114,15 +116,20 @@ machines. Keep the target's own authentication and TLS.
 ## Keys on disk
 
 - `server.key` (mode 0600): anyone who reads it can act as the server.
+- `server.key.old` (mode 0600): previous server key, kept only during an
+  active grace period after `rotate-key`.
+- `key.lock` (mode 0600): advisory lock serializing `rotate-key` and grace
+  cleanup against `link`.
 - `pairings.json` (mode 0600): anyone who reads it can connect as those
   devices until they are revoked.
-- `store.sqlite` holds public keys only, no secrets.
+- `store.sqlite` (including `key_rotation`) holds public keys only, no secrets.
 - A link is a secret until it is used or expires.
 
 ## Known limits
 
-- There is no key rotation yet. 0.1's `rotate-route` is gone, and the
-  `rotate-key` in the design isn't in 2.0.
+- If `server.key` itself is compromised, rotate with `--grace 0
+  --revoke-devices`; an attacker holding the old key could spoof `moved`
+  during a grace period.
 - Live TCP connections drop when the QUIC connection closes: a server restart,
   a `--bind primary` endpoint rebuild, or a revoke. Moving between the relay
   and a direct path doesn't drop them.

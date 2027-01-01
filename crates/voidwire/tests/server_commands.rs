@@ -13,10 +13,13 @@ use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdout};
 use tokio::time::{Instant, sleep, timeout};
 use voidwire_cli::relay_choice::choose_relays;
-use voidwire_core::client::{ClientError, ClientOptions, PairingConnection, enroll};
+use voidwire_core::client::{ClientError, ClientOptions, PairingConnection, connect, enroll};
 use voidwire_core::enroll::device_id;
 use voidwire_core::home::lock_server;
 use voidwire_core::link::Link;
+use voidwire_core::pairings::Pairing;
+use voidwire_core::server::store_path;
+use voidwire_core::store::Store;
 
 /// `voidwire --home <home>`, with the relay and home variables cleared.
 fn voidwire(home: &Path) -> Command {
@@ -530,4 +533,202 @@ async fn a_second_serve_registers_a_tunnel_that_the_running_serve_then_serves() 
         within("close", ready.endpoint.close()).await;
     }
     assert_eq!(field(&stdout(home, &["status"]), "serve"), "not running");
+}
+
+#[test]
+fn rotate_key_validates_home_and_flags() {
+    let missing = tempfile::tempdir().unwrap();
+    voidwire(missing.path())
+        .arg("rotate-key")
+        .assert()
+        .failure()
+        .stderr(contains("no state at"));
+
+    let home = tempfile::tempdir().unwrap();
+    Store::open(&store_path(home.path())).unwrap();
+    voidwire(home.path())
+        .arg("rotate-key")
+        .assert()
+        .failure()
+        .stderr(contains("no server key at"));
+
+    register(home.path(), &["--port", "3000"]);
+    stdout(home.path(), &["status"]);
+    for bad in ["0.5d", "91d", "-5s", "abc", ""] {
+        let arg = format!("--grace={bad}");
+        voidwire(home.path())
+            .args(["rotate-key", &arg])
+            .assert()
+            .failure()
+            .stderr(contains("invalid --grace"));
+    }
+    voidwire(home.path())
+        .args(["rotate-key", "--grace", "1d", "--revoke-devices"])
+        .assert()
+        .failure()
+        .stderr(contains("--revoke-devices requires --grace 0"));
+    voidwire(home.path())
+        .args(["rotate-key", "--end-grace", "--grace", "1d"])
+        .assert()
+        .failure();
+    voidwire(home.path())
+        .args(["rotate-key", "--end-grace", "--revoke-devices"])
+        .assert()
+        .failure();
+}
+
+#[test]
+fn rotate_key_offline_grace_status_audit_and_end_grace() {
+    let home = served_home();
+    let old_id = field(&stdout(home.path(), &["status"]), "server id").to_owned();
+    stdout(home.path(), &["link", "--name", "web", "--label", "laptop"]);
+    stdout(home.path(), &["link", "--name", "web", "--label", "phone"]);
+
+    let rotated = stdout(home.path(), &["rotate-key"]);
+    assert!(rotated.contains("server key rotated:"), "{rotated}");
+    assert!(rotated.contains("grace key active until"), "{rotated}");
+    assert!(
+        rotated.contains("cancelled 2 unused pairing links"),
+        "{rotated}"
+    );
+    assert!(home.path().join("server.key.old").exists());
+
+    let status = stdout(home.path(), &["status"]);
+    let new_id = field(&status, "server id").to_owned();
+    assert_ne!(new_id, old_id);
+    assert!(
+        status.contains(&format!("grace key   {old_id} (until ")),
+        "{status}"
+    );
+
+    let audit = stdout(home.path(), &["audit"]);
+    let key_rotated = audit
+        .lines()
+        .find(|l| l.contains("  key_rotated  "))
+        .unwrap_or_else(|| panic!("no key_rotated in {audit}"));
+    assert!(!key_rotated.contains("tunnel="), "{key_rotated}");
+
+    let ended = stdout(home.path(), &["rotate-key", "--end-grace"]);
+    assert!(
+        ended.contains(&format!("grace period ended; removed old key {old_id}")),
+        "{ended}"
+    );
+    assert!(!home.path().join("server.key.old").exists());
+    assert!(!stdout(home.path(), &["status"]).contains("grace key"));
+
+    let audit = stdout(home.path(), &["audit"]);
+    let grace_ended = audit
+        .lines()
+        .find(|l| l.contains("  grace_ended  "))
+        .unwrap_or_else(|| panic!("no grace_ended in {audit}"));
+    assert!(!grace_ended.contains("tunnel="), "{grace_ended}");
+
+    let again = stdout(home.path(), &["rotate-key", "--end-grace"]);
+    assert!(again.contains("no active grace period"), "{again}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rotate_key_immediate_cutover_with_revoke_devices() {
+    let s = Serving::start(&["--port", "3000"]).await;
+    let home = s.home.path();
+    let old_id = field(&s.startup, "server id").to_owned();
+    let link = link_in(&stdout(
+        home,
+        &["link", "--name", "web", "--label", "laptop"],
+    ));
+    let ready = enroll_with(&link).await;
+
+    let rotated = stdout(home, &["rotate-key", "--grace", "0", "--revoke-devices"]);
+    assert!(
+        rotated.contains("old key removed immediately (no grace period)"),
+        "{rotated}"
+    );
+    assert!(
+        rotated.contains("revoked 1 device across all tunnels"),
+        "{rotated}"
+    );
+    assert!(!home.join("server.key.old").exists());
+    assert_eq!(
+        stdout(home, &["devices", "--name", "web"]),
+        "(no devices)\n"
+    );
+
+    let status = stdout(home, &["status"]);
+    let new_id = field(&status, "server id").to_owned();
+    assert_ne!(new_id, old_id);
+    assert!(!status.contains("grace key"), "{status}");
+
+    let audit = stdout(home, &["audit"]);
+    let key_rotated = audit
+        .lines()
+        .find(|l| l.contains("  key_rotated  "))
+        .unwrap_or_else(|| panic!("no key_rotated in {audit}"));
+    assert!(
+        key_rotated.contains("grace=none revoked=1"),
+        "{key_rotated}"
+    );
+
+    let new_pairing = Pairing {
+        server: new_id.parse().unwrap(),
+        ..ready.pairing.clone()
+    };
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match timeout(
+            Duration::from_secs(3),
+            connect(&new_pairing, &ClientOptions::default()),
+        )
+        .await
+        {
+            Ok(Err(ClientError::AuthFailed)) => break,
+            Ok(Ok(conn)) => {
+                conn.endpoint.close().await;
+                panic!("revoked device connected to new server id");
+            }
+            _ if Instant::now() < deadline => sleep(Duration::from_millis(200)).await,
+            other => panic!("revoked device was not refused with auth_failed: {other:?}"),
+        }
+    }
+    within("close", ready.endpoint.close()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rotate_key_on_live_serve_updates_status_cancels_old_link_and_accepts_new_link() {
+    let s = Serving::start(&["--port", "3000"]).await;
+    let home = s.home.path();
+    let old_id = field(&s.startup, "server id").to_owned();
+    let old_link = link_in(&stdout(
+        home,
+        &["link", "--name", "web", "--label", "unused"],
+    ));
+
+    stdout(home, &["rotate-key"]);
+    let status = stdout(home, &["status"]);
+    let new_id = field(&status, "server id").to_owned();
+    assert_ne!(new_id, old_id);
+    assert!(
+        status.contains(&format!("grace key   {old_id} (until ")),
+        "{status}"
+    );
+
+    // Enrolling on the new server key proves the running serve has picked up
+    // the rotation and moved the old key into grace mode.
+    let new_link = link_in(&stdout(
+        home,
+        &["link", "--name", "web", "--label", "fresh"],
+    ));
+    assert_eq!(new_link.server.to_string(), new_id);
+    let ready = enroll_with(&new_link).await;
+    within("close", ready.endpoint.close()).await;
+
+    let fresh = tempfile::tempdir().unwrap();
+    let old_res = within(
+        "old link enroll",
+        enroll(fresh.path(), &old_link, &ClientOptions::default()),
+    )
+    .await;
+    assert!(
+        matches!(old_res, Err(ClientError::AuthFailed)),
+        "expected AuthFailed for cancelled link, got {old_res:?}"
+    );
 }

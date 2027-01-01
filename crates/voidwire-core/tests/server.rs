@@ -1,18 +1,20 @@
 //! Tests for `voidwire_core::server`: the accept loop and the control stream,
 //! against an in-process relay.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iroh::endpoint::{Connection, ConnectionError, ReadError, RecvStream, SendStream, VarInt};
 use iroh::{
-    Endpoint, EndpointAddr, RelayMap, RelayUrl, SecretKey, test_utils::run_relay_server,
-    tls::CaTlsConfig,
+    Endpoint, EndpointAddr, EndpointId, RelayMap, RelayUrl, SecretKey, TransportAddr,
+    test_utils::run_relay_server, tls::CaTlsConfig,
 };
 use voidwire_core::control::{ControlMessage, read_frame, write_frame};
 use voidwire_core::endpoint::{ALPN, BindMode, EndpointOptions, builder};
-use voidwire_core::enroll::{enrollment_key, sign_enroll};
-use voidwire_core::home::load_or_create_server_key;
-use voidwire_core::link::{Link, RelayEntry};
+use voidwire_core::enroll::{device_id, enrollment_key, sign_enroll};
+use voidwire_core::home::{
+    load_old_server_key, load_or_create_server_key, lock_key_exclusive, rotate_server_key,
+};
+use voidwire_core::link::{Link, RelayEntry, relay_entries};
 use voidwire_core::server::{Server, ServerOptions, mint_link, store_path};
 use voidwire_core::store::{Store, Tunnel};
 
@@ -109,11 +111,15 @@ impl Harness {
         client
     }
 
+    /// Connects `client` to `target` knowing only its id and the relay.
+    async fn dial_id(&self, client: &Endpoint, target: EndpointId) -> Connection {
+        let addr = EndpointAddr::new(target).with_relay_url(self.relay_url.clone());
+        within("connect", client.connect(addr, ALPN)).await.unwrap()
+    }
+
     /// Connects `client` knowing only the server id and relay, as from a link.
     async fn dial(&self, client: &Endpoint) -> Connection {
-        let addr =
-            EndpointAddr::new(self.server.endpoint().id()).with_relay_url(self.relay_url.clone());
-        within("connect", client.connect(addr, ALPN)).await.unwrap()
+        self.dial_id(client, self.server.endpoint().id()).await
     }
 
     /// Connects with a fresh endpoint for `key`.
@@ -479,4 +485,443 @@ async fn shutdown_closes_connections_with_code_4() {
     // why: literal from the design: close code 4 is "server shutting down".
     assert_eq!(close_code(&ready).await, 4);
     assert_eq!(close_code(&pending).await, 4);
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Polls `cond` until it returns `true`, failing after `limit`.
+async fn wait_for(what: &str, limit: Duration, mut cond: impl FnMut() -> bool) {
+    tokio::time::timeout(limit, async {
+        while !cond() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what}: condition not met within {limit:?}"));
+}
+
+/// Dials `target` repeatedly until admission stops rejecting `client` in
+/// `after_handshake`, returning the accepted connection.
+async fn dial_admitted(h: &Harness, client: &Endpoint, target: EndpointId) -> Connection {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let conn = h.dial_id(client, target).await;
+            if tokio::time::timeout(Duration::from_millis(200), conn.closed())
+                .await
+                .is_err()
+            {
+                return conn;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("client was not admitted within 5 s")
+}
+
+/// Rotates the server key on disk and records it in the store.
+fn rotate_key(
+    h: &Harness,
+    keep_old: bool,
+    grace_until: Option<i64>,
+    revoke_devices: bool,
+) -> (EndpointId, EndpointId) {
+    let lock = lock_key_exclusive(h.home.path()).unwrap();
+    let (old_key, new_key) = rotate_server_key(h.home.path(), keep_old, &lock).unwrap();
+    let (old_id, new_id) = (old_key.public(), new_key.public());
+    h.store()
+        .record_key_rotation(&old_id, &new_id, grace_until, revoke_devices)
+        .unwrap();
+    (old_id, new_id)
+}
+
+fn server_options(home: std::path::PathBuf, relays: RelayMap) -> ServerOptions {
+    ServerOptions {
+        bind: BindMode::All,
+        ca_tls_config: Some(CaTlsConfig::insecure_skip_verify()),
+        ..ServerOptions::new(home, relays)
+    }
+}
+
+#[tokio::test]
+async fn hot_rotation_with_grace_moves_live_and_offline_clients_and_cancels_links() {
+    let h = Harness::start().await;
+    let device = h.enroll_device().await;
+    let extra_link = mint_link(
+        &mut h.store(),
+        h.server.endpoint().id(),
+        relay_entries(&h.relays),
+        "web",
+        Duration::from_secs(600),
+        Some("tablet".into()),
+    )
+    .unwrap();
+    let extra_enroll_key = enrollment_key(&extra_link.code, &extra_link.server);
+    let extra_client = h.client(extra_enroll_key).await;
+    let probe = dial_admitted(&h, &extra_client, h.server.endpoint().id()).await;
+    probe.close(VarInt::from_u32(0), b"done");
+
+    let dev_client = h.client(device.clone()).await;
+    let live = h.dial(&dev_client).await;
+    let (_control, reply) = send_first(&live, &hello("web")).await;
+    assert!(matches!(reply, ControlMessage::Ready { .. }), "{reply:?}");
+
+    let (old_id, new_id) = rotate_key(&h, true, Some(now_secs() + 60), false);
+
+    // why: literal from the design: close code 5 is "moved".
+    assert_eq!(close_code(&live).await, 5);
+    wait_for(
+        "new primary and grace active",
+        Duration::from_secs(5),
+        || {
+            h.server.endpoint().id() == new_id
+                && h.server.grace_endpoint().map(|e| e.id()) == Some(old_id)
+        },
+    )
+    .await;
+    let grace = h.server.grace_endpoint().unwrap();
+    within("grace online", grace.online()).await;
+
+    // Pinned device gets Ready on the new primary.
+    let on_new = h.dial_id(&dev_client, new_id).await;
+    let (_control, reply) = send_first(&on_new, &hello("web")).await;
+    assert!(matches!(reply, ControlMessage::Ready { .. }), "{reply:?}");
+
+    // Offline pinned device gets Moved on the grace endpoint and close code 5.
+    let on_grace = h.dial_id(&dev_client, old_id).await;
+    let (_control, reply) = send_first(&on_grace, &hello("web")).await;
+    assert_eq!(
+        reply,
+        ControlMessage::Moved {
+            server: new_id,
+            relays: relay_entries(&h.relays),
+        }
+    );
+    assert_eq!(close_code(&on_grace).await, 5);
+
+    // Cancelled unused link is rejected on both endpoints.
+    let on_new = h.dial_id(&extra_client, new_id).await;
+    assert_eq!(close_code(&on_new).await, 1);
+    let on_grace = h.dial_id(&extra_client, old_id).await;
+    assert_eq!(close_code(&on_grace).await, 1);
+
+    // New link minted for the new server id enrolls cleanly on the new primary.
+    let new_link = mint_link(
+        &mut h.store(),
+        new_id,
+        relay_entries(&h.relays),
+        "web",
+        Duration::from_secs(600),
+        Some("phone".into()),
+    )
+    .unwrap();
+    let new_enroll_key = enrollment_key(&new_link.code, &new_id);
+    let new_device = SecretKey::generate();
+    let enroll_client = h.client(new_enroll_key.clone()).await;
+    let conn = dial_admitted(&h, &enroll_client, new_id).await;
+    let sig = sign_enroll(&new_device, &new_id, "web", &new_enroll_key.public());
+    let enroll = ControlMessage::Enroll {
+        v: 2,
+        tunnel: "web".into(),
+        key: new_device.public(),
+        sig,
+        label: None,
+    };
+    let (_control, reply) = send_first(&conn, &enroll).await;
+    assert_eq!(reply, ControlMessage::Enrolled);
+}
+
+#[tokio::test]
+async fn grace_endpoint_rejects_unauthorized_and_leaks_no_server_ip() {
+    let h = Harness::start().await;
+    let device = h.enroll_device().await;
+    let revoked_link = mint_link(
+        &mut h.store(),
+        h.server.endpoint().id(),
+        relay_entries(&h.relays),
+        "web",
+        Duration::from_secs(600),
+        Some("old-laptop".into()),
+    )
+    .unwrap();
+    let revoked_enroll_key = enrollment_key(&revoked_link.code, &revoked_link.server);
+    let revoked_device = SecretKey::generate();
+    {
+        let client = h.client(revoked_enroll_key.clone()).await;
+        let conn = dial_admitted(&h, &client, h.server.endpoint().id()).await;
+        let sig = sign_enroll(
+            &revoked_device,
+            &h.link.server,
+            "web",
+            &revoked_enroll_key.public(),
+        );
+        let enroll = ControlMessage::Enroll {
+            v: 2,
+            tunnel: "web".into(),
+            key: revoked_device.public(),
+            sig,
+            label: None,
+        };
+        let (_control, reply) = send_first(&conn, &enroll).await;
+        assert_eq!(reply, ControlMessage::Enrolled);
+    }
+
+    let (old_id, new_id) = rotate_key(&h, true, Some(now_secs() + 60), false);
+    wait_for("grace active", Duration::from_secs(5), || {
+        h.server.endpoint().id() == new_id
+            && h.server.grace_endpoint().map(|e| e.id()) == Some(old_id)
+    })
+    .await;
+    let grace = h.server.grace_endpoint().unwrap();
+    within("grace online", grace.online()).await;
+
+    // Mint a fresh enrollment key after rotation and revoke the second device.
+    let fresh_link = mint_link(
+        &mut h.store(),
+        new_id,
+        relay_entries(&h.relays),
+        "web",
+        Duration::from_secs(600),
+        None,
+    )
+    .unwrap();
+    let fresh_enroll_key = enrollment_key(&fresh_link.code, &new_id);
+    h.store()
+        .revoke("web", &device_id(&revoked_device.public()))
+        .unwrap();
+
+    // Wait until admission has synced both the fresh link and the revocation.
+    let fresh_client = h.client(fresh_enroll_key).await;
+    let probe = dial_admitted(&h, &fresh_client, new_id).await;
+    probe.close(VarInt::from_u32(0), b"done");
+    let revoked_client = h.client(revoked_device).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let c = h.dial_id(&revoked_client, new_id).await;
+            if matches!(
+                tokio::time::timeout(Duration::from_millis(200), c.closed()).await,
+                Ok(ConnectionError::ApplicationClosed(close)) if u64::from(close.error_code) == 1
+            ) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("admission did not sync revocation within 5 s");
+
+    // Stranger is rejected with code 1 and learns no server IP from grace.
+    let stranger_client = h.client(SecretKey::generate()).await;
+    let stranger_conn = h.dial_id(&stranger_client, old_id).await;
+    assert_eq!(close_code(&stranger_conn).await, 1);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let learned: Vec<TransportAddr> = within("remote_info", stranger_client.remote_info(old_id))
+        .await
+        .into_iter()
+        .flat_map(|info| info.into_addrs().map(|a| a.into_addr()))
+        .collect();
+    assert!(
+        !learned.iter().any(|a| matches!(a, TransportAddr::Ip(_))),
+        "{learned:?}"
+    );
+
+    // Live enrollment key and revoked device are rejected in after_handshake.
+    let enroll_on_grace = h.dial_id(&fresh_client, old_id).await;
+    assert_eq!(close_code(&enroll_on_grace).await, 1);
+    let revoked_on_grace = h.dial_id(&revoked_client, old_id).await;
+    assert_eq!(close_code(&revoked_on_grace).await, 1);
+
+    // Pinned device naming wrong tunnel or wrong protocol version gets auth_failed.
+    let dev_client = h.client(device).await;
+    let wrong_tunnel = h.dial_id(&dev_client, old_id).await;
+    let (_control, reply) = send_first(&wrong_tunnel, &hello("ssh")).await;
+    assert_auth_failed(&wrong_tunnel, reply).await;
+
+    let wrong_version = h.dial_id(&dev_client, old_id).await;
+    let v3_hello = ControlMessage::Hello {
+        v: 3,
+        tunnel: "web".into(),
+    };
+    let (_control, reply) = send_first(&wrong_version, &v3_hello).await;
+    assert_auth_failed(&wrong_version, reply).await;
+}
+
+#[tokio::test]
+async fn cold_restart_resumes_active_grace_and_cleans_expired_old_key() {
+    let h = Harness::start().await;
+    let device = h.enroll_device().await;
+    let (old_id, new_id) = rotate_key(&h, true, Some(now_secs() + 60), false);
+    wait_for("grace active", Duration::from_secs(5), || {
+        h.server.endpoint().id() == new_id
+            && h.server.grace_endpoint().map(|e| e.id()) == Some(old_id)
+    })
+    .await;
+
+    let Harness {
+        server,
+        relays,
+        relay_url,
+        home,
+        _relay,
+        ..
+    } = h;
+    within("shutdown", server.shutdown()).await;
+    assert!(home.path().join("server.key.old").exists());
+
+    // Respawn during active grace: grace endpoint resumes and sends Moved.
+    let server = Server::spawn(server_options(home.path().into(), relays.clone()))
+        .await
+        .unwrap();
+    within("server online", server.endpoint().online()).await;
+    assert_eq!(server.endpoint().id(), new_id);
+    let grace = server.grace_endpoint().expect("grace should resume");
+    assert_eq!(grace.id(), old_id);
+    within("grace online", grace.online()).await;
+
+    let client = builder(EndpointOptions {
+        relays: relays.clone(),
+        secret_key: device,
+        alpns: vec![],
+        relay_only: false,
+        bind: BindMode::All,
+        portmap: false,
+        ca_tls_config: Some(CaTlsConfig::insecure_skip_verify()),
+    })
+    .await
+    .unwrap()
+    .bind()
+    .await
+    .unwrap();
+    within("client online", client.online()).await;
+    let addr = EndpointAddr::new(old_id).with_relay_url(relay_url);
+    let conn = within("connect grace", client.connect(addr, ALPN))
+        .await
+        .unwrap();
+    let (_control, reply) = send_first(&conn, &hello("web")).await;
+    assert_eq!(
+        reply,
+        ControlMessage::Moved {
+            server: new_id,
+            relays: relay_entries(&relays),
+        }
+    );
+    assert_eq!(close_code(&conn).await, 5);
+
+    // Shut down, expire grace_until, and respawn: grace stays off and old key is deleted.
+    within("shutdown", server.shutdown()).await;
+    assert!(home.path().join("server.key.old").exists());
+    Store::open(&store_path(home.path()))
+        .unwrap()
+        .record_key_rotation(&old_id, &new_id, Some(now_secs() - 1), false)
+        .unwrap();
+
+    let server = Server::spawn(server_options(home.path().into(), relays))
+        .await
+        .unwrap();
+    assert!(server.grace_endpoint().is_none());
+    assert!(!home.path().join("server.key.old").exists());
+    within("shutdown", server.shutdown()).await;
+}
+
+#[tokio::test]
+async fn natural_grace_expiry_stops_grace_endpoint_and_deletes_old_key() {
+    let h = Harness::start().await;
+    let (old_id, new_id) = rotate_key(&h, true, Some(now_secs() + 2), false);
+    wait_for("grace active", Duration::from_secs(5), || {
+        h.server.endpoint().id() == new_id
+            && h.server.grace_endpoint().map(|e| e.id()) == Some(old_id)
+    })
+    .await;
+    assert!(h.home.path().join("server.key.old").exists());
+
+    wait_for("grace expired", Duration::from_secs(5), || {
+        h.server.grace_endpoint().is_none() && !h.home.path().join("server.key.old").exists()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn immediate_cutover_with_revoke_devices_starts_no_grace_and_rejects_old_devices() {
+    let h = Harness::start().await;
+    let device = h.enroll_device().await;
+    let dev_client = h.client(device).await;
+    let live = h.dial(&dev_client).await;
+    let (_control, reply) = send_first(&live, &hello("web")).await;
+    assert!(matches!(reply, ControlMessage::Ready { .. }), "{reply:?}");
+
+    let (_old_id, new_id) = rotate_key(&h, false, None, true);
+
+    // why: literal from the design: close code 4 is "shutting down", not 5 "moved".
+    assert_eq!(close_code(&live).await, 4);
+    wait_for("new primary active", Duration::from_secs(5), || {
+        h.server.endpoint().id() == new_id
+    })
+    .await;
+    assert!(h.server.grace_endpoint().is_none());
+    assert!(!h.home.path().join("server.key.old").exists());
+
+    let on_new = h.dial_id(&dev_client, new_id).await;
+    assert_eq!(close_code(&on_new).await, 1);
+}
+
+#[tokio::test]
+async fn double_rotation_replaces_first_grace_endpoint() {
+    let h = Harness::start().await;
+    let device = h.enroll_device().await;
+
+    let (id_a, id_b) = rotate_key(&h, true, Some(now_secs() + 60), false);
+    wait_for("first rotation active", Duration::from_secs(5), || {
+        h.server.endpoint().id() == id_b && h.server.grace_endpoint().map(|e| e.id()) == Some(id_a)
+    })
+    .await;
+
+    let (prev_b, id_c) = rotate_key(&h, true, Some(now_secs() + 60), false);
+    assert_eq!(prev_b, id_b);
+    wait_for("second rotation active", Duration::from_secs(5), || {
+        h.server.endpoint().id() == id_c && h.server.grace_endpoint().map(|e| e.id()) == Some(id_b)
+    })
+    .await;
+
+    let grace = h.server.grace_endpoint().unwrap();
+    within("grace B online", grace.online()).await;
+    let dev_client = h.client(device).await;
+    let on_grace = h.dial_id(&dev_client, id_b).await;
+    let (_control, reply) = send_first(&on_grace, &hello("web")).await;
+    assert_eq!(
+        reply,
+        ControlMessage::Moved {
+            server: id_c,
+            relays: relay_entries(&h.relays),
+        }
+    );
+    assert_eq!(close_code(&on_grace).await, 5);
+    assert_eq!(
+        load_old_server_key(h.home.path())
+            .unwrap()
+            .unwrap()
+            .public(),
+        id_b
+    );
+}
+
+#[tokio::test]
+async fn end_key_rotation_grace_stops_grace_endpoint_and_deletes_old_key() {
+    let h = Harness::start().await;
+    let (old_id, new_id) = rotate_key(&h, true, Some(now_secs() + 60), false);
+    wait_for("grace active", Duration::from_secs(5), || {
+        h.server.endpoint().id() == new_id
+            && h.server.grace_endpoint().map(|e| e.id()) == Some(old_id)
+    })
+    .await;
+    assert!(h.home.path().join("server.key.old").exists());
+
+    assert_eq!(h.store().end_key_rotation_grace().unwrap(), Some(old_id));
+    wait_for("grace ended", Duration::from_secs(3), || {
+        h.server.grace_endpoint().is_none() && !h.home.path().join("server.key.old").exists()
+    })
+    .await;
 }

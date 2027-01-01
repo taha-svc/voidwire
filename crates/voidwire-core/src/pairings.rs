@@ -1,6 +1,7 @@
 //! Client pairings: one per server and tunnel, each with its own key, in
 //! `<client home>/pairings.json`. Design: "Identities and keys".
 
+use std::collections::HashSet;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -72,6 +73,47 @@ pub fn find(
 /// Saves `pairing` in `home` (created 0700), replacing any for the same
 /// server and tunnel. The file is 0600.
 pub fn save(home: &Path, pairing: &Pairing) -> Result<(), PairingsError> {
+    update_file(home, |pairings| {
+        pairings.retain(|p| !(p.server == pairing.server && p.tunnel == pairing.tunnel));
+        pairings.push(pairing.clone());
+    })
+}
+
+/// Replaces the pairing for `updated.tunnel` on `old_server` (or
+/// `updated.server`) with `updated`, and moves every other pairing from
+/// `old_server` to `updated.server` and `updated.relays` unless
+/// `updated.server` already has a pairing for that tunnel.
+pub fn migrate(
+    home: &Path,
+    old_server: &EndpointId,
+    updated: &Pairing,
+) -> Result<(), PairingsError> {
+    update_file(home, |pairings| {
+        pairings.retain(|p| {
+            !((p.server == *old_server || p.server == updated.server) && p.tunnel == updated.tunnel)
+        });
+        let mut existing_on_new: HashSet<String> = pairings
+            .iter()
+            .filter(|p| p.server == updated.server)
+            .map(|p| p.tunnel.clone())
+            .collect();
+        existing_on_new.insert(updated.tunnel.clone());
+        for p in pairings.iter_mut() {
+            if p.server == *old_server && !existing_on_new.contains(&p.tunnel) {
+                p.server = updated.server;
+                p.relays = updated.relays.clone();
+            }
+        }
+        pairings.push(updated.clone());
+    })
+}
+
+/// Locks `pairings.lock`, reads `pairings.json`, runs `edit`, and atomically
+/// replaces `pairings.json` with a symlink-safe 0600 temp file.
+fn update_file<T>(
+    home: &Path,
+    edit: impl FnOnce(&mut Vec<Pairing>) -> T,
+) -> Result<T, PairingsError> {
     DirBuilder::new().recursive(true).mode(0o700).create(home)?;
     // why: two `connect` processes enrolling at once must not lose each
     // other's pairing. The lock is a separate file because the rename below
@@ -85,8 +127,7 @@ pub fn save(home: &Path, pairing: &Pairing) -> Result<(), PairingsError> {
     lock.lock()?;
     let path = home.join("pairings.json");
     let mut pairings = read(&path)?;
-    pairings.retain(|p| !(p.server == pairing.server && p.tunnel == pairing.tunnel));
-    pairings.push(pairing.clone());
+    let out = edit(&mut pairings);
     // why: written aside and renamed, so a reader never sees half a file.
     let tmp = home.join("pairings.json.tmp");
     // why: create_new won't follow a symlink planted at the temp path. A stale
@@ -106,7 +147,7 @@ pub fn save(home: &Path, pairing: &Pairing) -> Result<(), PairingsError> {
     // why: a pairing lost to a power cut leaves its device pinned but unusable.
     file.sync_all()?;
     fs::rename(&tmp, &path)?;
-    Ok(())
+    Ok(out)
 }
 
 /// The pairings in `path`; none if it doesn't exist yet.

@@ -209,3 +209,204 @@ async fn a_tunnel_moves_32_mib_and_4_connections_and_comes_back_after_serve_is_k
         sleep(Duration::from_millis(200)).await;
     }
 }
+
+/// Runs `voidwire <args>` to completion and returns its stdout.
+fn run_cli(args: &[&str]) -> String {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_voidwire"))
+        .args(args)
+        .env_remove("VOIDWIRE_RELAY")
+        .env_remove("VOIDWIRE_RELAY_CA")
+        .env_remove("VOIDWIRE_HOME")
+        .env_remove("VOIDWIRE_CLIENT_HOME")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "voidwire {args:?} failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+// why: multi_thread, so the in-process relay and the echo app keep running
+// while the test thread drives live rotation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_connect_migrates_across_live_rotate_key() {
+    let mut config = ServerConfig::default();
+    config.relay = Some(RelayConfig::new((Ipv4Addr::LOCALHOST, 0)));
+    let relay = iroh_relay::server::Server::spawn(config).await.unwrap();
+    let relay = format!("http://{}", relay.http_addr().unwrap());
+    let app = echo_app().await.to_string();
+    let home = tempfile::tempdir().unwrap();
+    let client = tempfile::tempdir().unwrap();
+    let home_arg = home.path().to_str().unwrap();
+    let client_arg = client.path().to_str().unwrap();
+
+    let server = serve(home.path(), &relay, &["--port", &app, "--link"]).await;
+    let old_server = server
+        .startup
+        .lines()
+        .find_map(|l| l.strip_prefix("server id "))
+        .unwrap_or_else(|| panic!("no server id in {}", server.startup))
+        .trim()
+        .to_owned();
+    let link = server
+        .startup
+        .lines()
+        .find(|l| l.starts_with("voidwire://"))
+        .unwrap_or_else(|| panic!("no link in {}", server.startup));
+    let (_connect, mut connect_out) = spawn(&["--client-home", client_arg, "connect", link]);
+    let listening = line_starting(&mut connect_out, "listening on ").await;
+    let addr = listening.split(' ').nth(2).unwrap().to_owned();
+
+    let data = pattern(7, 64 * 1024);
+    let sent = Sha256::digest(&data).to_vec();
+    let echoed = within(
+        "initial echo",
+        Duration::from_secs(10),
+        echo_digest(&addr, data.clone()),
+    )
+    .await;
+    assert_eq!(echoed.unwrap(), sent);
+
+    let rotated = run_cli(&["--home", home_arg, "rotate-key"]);
+    let new_server = rotated
+        .lines()
+        .find_map(|l| l.strip_prefix("server key rotated: "))
+        .and_then(|rest| rest.split(" -> ").nth(1))
+        .unwrap_or_else(|| panic!("no rotated line in {rotated}"))
+        .trim()
+        .to_owned();
+    assert_ne!(new_server, old_server);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let whoami = run_cli(&["--client-home", client_arg, "whoami"]);
+        if whoami.contains(&new_server) && !whoami.contains(&old_server) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "connect did not migrate to {new_server} within 10 s; whoami={whoami}"
+        );
+        sleep(Duration::from_millis(200)).await;
+    }
+
+    let data = pattern(8, 64 * 1024);
+    let sent = Sha256::digest(&data).to_vec();
+    let echoed = within(
+        "post-rotation echo",
+        Duration::from_secs(10),
+        echo_digest(&addr, data),
+    )
+    .await;
+    assert_eq!(echoed.unwrap(), sent);
+
+    run_cli(&["--home", home_arg, "rotate-key", "--end-grace"]);
+    let data = pattern(9, 64 * 1024);
+    let sent = Sha256::digest(&data).to_vec();
+    let echoed = within(
+        "post-end-grace echo",
+        Duration::from_secs(10),
+        echo_digest(&addr, data),
+    )
+    .await;
+    assert_eq!(echoed.unwrap(), sent);
+    let whoami = run_cli(&["--client-home", client_arg, "whoami"]);
+    assert!(whoami.contains(&new_server), "{whoami}");
+    assert!(!whoami.contains(&old_server), "{whoami}");
+}
+
+// why: rotating the server key closes the old QUIC connection with code 5, so
+// a TCP stream open mid-transfer drops cleanly instead of hanging, and the
+// next local TCP connection migrates to the new server key.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_in_flight_tcp_stream_drops_cleanly_on_rotate_key_and_the_next_succeeds() {
+    let mut config = ServerConfig::default();
+    config.relay = Some(RelayConfig::new((Ipv4Addr::LOCALHOST, 0)));
+    let relay = iroh_relay::server::Server::spawn(config).await.unwrap();
+    let relay = format!("http://{}", relay.http_addr().unwrap());
+    let app = echo_app().await.to_string();
+    let home = tempfile::tempdir().unwrap();
+    let client = tempfile::tempdir().unwrap();
+    let home_arg = home.path().to_str().unwrap();
+    let client_arg = client.path().to_str().unwrap();
+
+    let server = serve(home.path(), &relay, &["--port", &app, "--link"]).await;
+    let old_server = server
+        .startup
+        .lines()
+        .find_map(|l| l.strip_prefix("server id "))
+        .unwrap_or_else(|| panic!("no server id in {}", server.startup))
+        .trim()
+        .to_owned();
+    let link = server
+        .startup
+        .lines()
+        .find(|l| l.starts_with("voidwire://"))
+        .unwrap_or_else(|| panic!("no link in {}", server.startup));
+    let (_connect, mut connect_out) = spawn(&["--client-home", client_arg, "connect", link]);
+    let listening = line_starting(&mut connect_out, "listening on ").await;
+    let addr = listening.split(' ').nth(2).unwrap().to_owned();
+
+    // Open a TCP stream and exchange a chunk without closing either half.
+    let mut inflight = within("open inflight tcp", Duration::from_secs(5), async {
+        TcpStream::connect(&addr).await.unwrap()
+    })
+    .await;
+    let probe = b"in-flight-before-rotate";
+    within("inflight echo", Duration::from_secs(5), async {
+        inflight.write_all(probe).await.unwrap();
+        let mut buf = vec![0; probe.len()];
+        inflight.read_exact(&mut buf).await.unwrap();
+        assert_eq!(buf, probe);
+    })
+    .await;
+
+    let rotated = run_cli(&["--home", home_arg, "rotate-key"]);
+    let new_server = rotated
+        .lines()
+        .find_map(|l| l.strip_prefix("server key rotated: "))
+        .and_then(|rest| rest.split(" -> ").nth(1))
+        .unwrap_or_else(|| panic!("no rotated line in {rotated}"))
+        .trim()
+        .to_owned();
+    assert_ne!(new_server, old_server);
+
+    // The in-flight stream must terminate promptly (EOF or reset), not hang.
+    let mut buf = [0u8; 64];
+    let drop_result = within(
+        "inflight stream drop",
+        Duration::from_secs(10),
+        inflight.read(&mut buf),
+    )
+    .await;
+    match drop_result {
+        Ok(0) => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::ConnectionAborted
+            ) => {}
+        other => panic!("expected in-flight stream to close cleanly, got {other:?}"),
+    }
+
+    // A new local TCP connection succeeds against the rotated server.
+    let data = pattern(10, 64 * 1024);
+    let sent = Sha256::digest(&data).to_vec();
+    let echoed = within(
+        "post-rotation echo",
+        Duration::from_secs(10),
+        echo_digest(&addr, data),
+    )
+    .await;
+    assert_eq!(echoed.unwrap(), sent);
+
+    let whoami = run_cli(&["--client-home", client_arg, "whoami"]);
+    assert!(whoami.contains(&new_server), "{whoami}");
+    assert!(!whoami.contains(&old_server), "{whoami}");
+}

@@ -12,7 +12,7 @@ use voidwire_core::client::{self, ClientError, ClientOptions};
 use voidwire_core::endpoint::BindMode;
 use voidwire_core::enroll::device_id;
 use voidwire_core::link::Link;
-use voidwire_core::listener::listen;
+use voidwire_core::listener::listen_in;
 use voidwire_core::pairings::{self, Pairing};
 
 use crate::relay_ca::relay_ca_tls_config;
@@ -53,11 +53,22 @@ pub async fn connect(home: &Path, args: ConnectArgs) -> anyhow::Result<()> {
         ca_tls_config: relay_ca_tls_config()?,
     };
     let pairing = pairing(home, &args.target, &options).await?;
-    let (tunnel, server) = (pairing.tunnel.clone(), pairing.server.fmt_short());
+    let (tunnel, initial_server) = (pairing.tunnel.clone(), pairing.server);
     let local = SocketAddr::new(args.host, args.port);
-    let listener = listen(pairing, local, options).await?;
+    let listener = listen_in(Some(home.to_path_buf()), pairing, local, options).await?;
+    let server = listener.server_id();
+    if server != initial_server {
+        eprintln!(
+            "server key rotated: {} -> {}; updated saved pairing",
+            initial_server.fmt_short(),
+            server.fmt_short()
+        );
+    }
     let local = listener.local_addr();
-    println!("listening on {local} for tunnel {tunnel} (server {server})");
+    println!(
+        "listening on {local} for tunnel {tunnel} (server {})",
+        server.fmt_short()
+    );
     let mut terminate = signal(SignalKind::terminate())?;
     tokio::select! {
         stopped = tokio::signal::ctrl_c() => stopped?,
@@ -75,7 +86,16 @@ pub async fn probe(home: &Path, target: &str) -> anyhow::Result<()> {
         ..ClientOptions::default()
     };
     let pairing = pairing(home, target, &options).await?;
-    let ready = client::connect(&pairing, &options).await?;
+    let initial_server = pairing.server;
+    let ready = client::connect_in(home, &pairing, &options).await?;
+    let server = ready.pairing.server;
+    if server != initial_server {
+        eprintln!(
+            "server key rotated: {} -> {}; updated saved pairing",
+            initial_server.fmt_short(),
+            server.fmt_short()
+        );
+    }
     let bandwidth = ready.bandwidth.map_or("none".into(), |b| {
         format!(
             "{}/s each direction",
@@ -85,7 +105,7 @@ pub async fn probe(home: &Path, target: &str) -> anyhow::Result<()> {
     println!(
         "ready: tunnel {} (server {}), bandwidth {bandwidth}, max streams {}",
         pairing.tunnel,
-        pairing.server.fmt_short(),
+        server.fmt_short(),
         ready.max_streams
     );
     let mut paths = ready.conn.paths_stream();

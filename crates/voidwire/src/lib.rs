@@ -16,7 +16,7 @@ mod server_commands;
 pub mod service;
 
 use client_commands::ConnectArgs;
-use server_commands::{LinkArgs, ServeArgs};
+use server_commands::{LinkArgs, RotateKeyArgs, ServeArgs};
 
 #[derive(Parser)]
 #[command(
@@ -56,6 +56,8 @@ enum Commands {
         #[arg(long)]
         device: String,
     },
+    /// Replace the server key, optionally keeping the old key for a grace period
+    RotateKey(RotateKeyArgs),
     /// Show the server id, relays, whether serve runs, and each tunnel
     Status,
     /// Show the newest audit log entries
@@ -114,6 +116,7 @@ async fn dispatch(home: &Path, client_home: &Path, command: Commands) -> anyhow:
         Commands::Link(args) => server_commands::link(home, args),
         Commands::Devices { name } => server_commands::devices(home, &name),
         Commands::Revoke { name, device } => server_commands::revoke(home, &name, &device),
+        Commands::RotateKey(args) => server_commands::rotate_key(home, args),
         Commands::Status => server_commands::status(home),
         Commands::Audit { limit } => server_commands::audit(home, limit),
         Commands::Connect(args) => client_commands::connect(client_home, args).await,

@@ -9,7 +9,7 @@ One machine can be both.
 
 | Side | Commands |
 | --- | --- |
-| Server | [`serve`](#serve), [`link`](#link), [`devices`](#devices), [`revoke`](#revoke), [`status`](#status), [`audit`](#audit), [`service`](#service), [`migrate`](#migrate) |
+| Server | [`serve`](#serve), [`link`](#link), [`devices`](#devices), [`revoke`](#revoke), [`rotate-key`](#rotate-key), [`status`](#status), [`audit`](#audit), [`service`](#service), [`migrate`](#migrate) |
 | Client | [`connect`](#connect), [`probe`](#probe), [`whoami`](#whoami) |
 
 ## Global options
@@ -131,15 +131,46 @@ The revoked client keeps its saved pairing until it pairs again: given a new
 link, `connect` finds the saved pairing refused, enrolls with the link and
 replaces the pairing in the same client home.
 
+### rotate-key
+
+```text
+voidwire rotate-key [--grace DURATION] [--end-grace] [--revoke-devices]
+```
+
+Replaces the server's Ed25519 key in `server.key` and cancels all unused
+pairing links. Works whether `serve` is running or stopped; a running `serve`
+picks up the new key within a couple of seconds without a restart.
+
+By default, the old key stays in `server.key.old` for a grace period (`7d`).
+During grace, `serve` keeps a relay-only endpoint on the old key that accepts
+only pinned devices, sends them `moved` with the new server id and relays, and
+closes with code `5` so clients migrate automatically. Unused links are
+cancelled immediately, and strangers, revoked devices and wrong tunnels are
+refused without learning the new id. See [Server key rotation](key-rotation.md).
+
+| Flag | Meaning |
+| --- | --- |
+| `--grace DURATION` | Keep the old key serving `moved` redirects for this long, default `7d`. Takes `<N>s`, `<N>m`, `<N>h`, `<N>d`, plain seconds, or `0`/`off`/`none` for immediate cutover. Non-zero range: `1s` to `90d`. Conflicts with `--end-grace` |
+| `--end-grace` | End an active grace period early and remove `server.key.old` without minting a new key |
+| `--revoke-devices` | Unpin every device across every tunnel. Requires `--grace 0`, `off` or `none`. Conflicts with `--end-grace` |
+
+```sh
+voidwire rotate-key                                # 7d grace period
+voidwire rotate-key --grace 24h                    # shorter grace window
+voidwire rotate-key --end-grace                    # stop grace early
+voidwire rotate-key --grace 0 --revoke-devices     # compromised server.key
+```
+
 ### status
 
 ```text
 voidwire status
 ```
 
-Shows the home, the server id, the saved relays, whether a `serve` is running,
-the network options of the last `serve` (`--bind`, `--relay-only`,
-`--portmap`), and each tunnel with its target, cap and number of devices.
+Shows the home, the server id (and `grace key` with its expiry while a grace
+period is active), the saved relays, whether a `serve` is running, the network
+options of the last `serve` (`--bind`, `--relay-only`, `--portmap`), and each
+tunnel with its target, cap and number of devices.
 
 ### audit
 
@@ -149,7 +180,7 @@ voidwire audit [--limit N]
 
 Shows the newest entries of the audit log in the store, newest first. Events
 are `tunnel_added`, `tunnel_updated`, `enrollment_added` (a link was minted),
-`device_enrolled` and `device_revoked`.
+`device_enrolled`, `device_revoked`, `key_rotated` and `grace_ended`.
 
 | Flag | Meaning |
 | --- | --- |
@@ -344,6 +375,7 @@ voidwire serve --relay-only
 voidwire link --name web --ttl 300 --label "phone"
 voidwire devices --name web
 voidwire revoke --name web --device <device-id>
+voidwire rotate-key --grace 7d
 voidwire status
 voidwire audit --limit 50
 
