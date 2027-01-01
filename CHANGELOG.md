@@ -5,7 +5,24 @@ All notable changes to voidwire are listed here. The format follows
 [Semantic Versioning](https://semver.org/) (0.x: minor versions may break
 things).
 
-## [Unreleased]
+## [0.2.4] - 2026-12-31
+
+### Added
+
+- `voidwire rotate-key` to replace the server's Ed25519 key while `serve` is
+  running (picked up within a couple of seconds) or stopped, cancelling unused
+  pairing links and keeping a relay-only grace endpoint on `server.key.old`
+  that redirects pinned devices with `moved` / close code `5`.
+- `--grace DURATION` (default `7d`; `0`/`off`/`none` for immediate cutover),
+  `--end-grace` (stop grace early without minting a new key), and
+  `--revoke-devices` (unpin all devices across all tunnels; requires immediate
+  cutover).
+- `grace key` line in `voidwire status` while a grace period is active, and
+  `key_rotated` / `grace_ended` events in `voidwire audit`.
+- Automatic client migration on `moved` / `CLOSE_MOVED`: updates
+  `pairings.json` (including sibling tunnels sharing the old server) only
+  after the new server answers `ready`, and reconnects idle `connect` sessions
+  proactively when closed with `CLOSE_MOVED`.
 
 ## [0.2.3] - 2026-12-31
 

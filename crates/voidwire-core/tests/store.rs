@@ -1,7 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use iroh::{PublicKey, SecretKey};
-use voidwire_core::store::{Device, Enrollment, Store, StoreError, Tunnel};
+use voidwire_core::store::{Device, Enrollment, KeyRotation, Store, StoreError, Tunnel};
 
 /// Device id of [`device_one`], from `openssl pkey` and `sha256sum`, not our code.
 const DEVICE_ONE_ID: &str = "34750f98bd59fcfc946da45aaabe933b";
@@ -45,7 +45,7 @@ fn open_records_schema_version_in_wal_mode() {
     let mode: String = raw
         .pragma_query_value(None, "journal_mode", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
     assert_eq!(mode, "wal");
 }
 
@@ -417,4 +417,304 @@ fn store_file_holds_the_enrollment_public_key_but_never_the_code() {
     let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
     assert!(contains(enrollment_key.as_bytes()));
     assert!(!contains(&code));
+}
+
+#[test]
+fn opens_and_migrates_v1_store_to_v2_preserving_data() {
+    let (_dir, path) = temp_db();
+    let enrollment_key = SecretKey::generate().public();
+    let device_key = device_one();
+    let expires_at = now() + 600;
+    let enrolled_at = now() - 10;
+
+    {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "CREATE TABLE tunnels (
+                name TEXT PRIMARY KEY,
+                target_host TEXT NOT NULL,
+                target_port INTEGER NOT NULL,
+                bandwidth INTEGER
+            );
+            CREATE TABLE enrollments (
+                public_key BLOB PRIMARY KEY,
+                tunnel TEXT NOT NULL REFERENCES tunnels (name) ON DELETE CASCADE,
+                label TEXT,
+                expires_at INTEGER NOT NULL,
+                used_at INTEGER
+            );
+            CREATE TABLE devices (
+                public_key BLOB PRIMARY KEY,
+                tunnel TEXT NOT NULL REFERENCES tunnels (name) ON DELETE CASCADE,
+                label TEXT,
+                enrolled_at INTEGER NOT NULL
+            );
+            CREATE TABLE audit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                at INTEGER NOT NULL,
+                event TEXT NOT NULL,
+                tunnel TEXT,
+                detail TEXT
+            );",
+        )
+        .unwrap();
+        raw.execute(
+            "INSERT INTO tunnels (name, target_host, target_port, bandwidth) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["web", "127.0.0.1", 3000u16, 1024i64],
+        )
+        .unwrap();
+        raw.execute(
+            "INSERT INTO enrollments (public_key, tunnel, label, expires_at, used_at) VALUES (?1, ?2, ?3, ?4, NULL)",
+            rusqlite::params![enrollment_key.as_bytes(), "web", "laptop", expires_at],
+        )
+        .unwrap();
+        raw.execute(
+            "INSERT INTO devices (public_key, tunnel, label, enrolled_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![device_key.as_bytes(), "web", "phone", enrolled_at],
+        )
+        .unwrap();
+        raw.execute(
+            "INSERT INTO audit (at, event, tunnel, detail) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![enrolled_at, "device_enrolled", "web", DEVICE_ONE_ID],
+        )
+        .unwrap();
+        raw.pragma_update(None, "user_version", 1i64).unwrap();
+    }
+
+    let store = Store::open(&path).unwrap();
+    assert_eq!(
+        store.tunnels().unwrap(),
+        vec![tunnel("web", 3000, Some(1024))]
+    );
+    let allowed = store.allowed_keys().unwrap();
+    assert_eq!(
+        allowed.enrollments.get(&enrollment_key),
+        Some(&Enrollment {
+            tunnel: "web".into(),
+            label: Some("laptop".into()),
+            expires_at,
+        })
+    );
+    assert_eq!(
+        allowed.devices.get(&device_key).map(String::as_str),
+        Some("web")
+    );
+    assert_eq!(
+        store.devices("web").unwrap(),
+        vec![Device {
+            id: DEVICE_ONE_ID.into(),
+            key: device_key,
+            label: Some("phone".into()),
+            enrolled_at,
+        }]
+    );
+    let audit = store.audit(10).unwrap();
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].event, "device_enrolled");
+    assert_eq!(audit[0].tunnel.as_deref(), Some("web"));
+    assert_eq!(audit[0].detail.as_deref(), Some(DEVICE_ONE_ID));
+    assert_eq!(store.key_rotation().unwrap(), None);
+
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let version: i64 = raw
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 2);
+}
+
+#[test]
+fn opening_store_with_newer_schema_fails_with_unsupported_schema() {
+    let (_dir, path) = temp_db();
+    {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.pragma_update(None, "user_version", 99i64).unwrap();
+    }
+    let err = match Store::open(&path) {
+        Ok(_) => panic!("expected UnsupportedSchema error"),
+        Err(e) => e,
+    };
+    assert!(matches!(err, StoreError::UnsupportedSchema(99)));
+}
+
+#[test]
+fn record_key_rotation_cancels_unused_enrollments_and_respects_revoke_devices() {
+    let (dir, path) = temp_db();
+    let watcher = Store::open(&path).unwrap();
+    let mut store = Store::open(&path).unwrap();
+    store.add_tunnel(&tunnel("web", 3000, None)).unwrap();
+    store.add_tunnel(&tunnel("db", 5432, None)).unwrap();
+
+    let used_enrollment = SecretKey::generate().public();
+    let unused_web = SecretKey::generate().public();
+    let unused_db = SecretKey::generate().public();
+    let device_web = device_one();
+    let device_db = SecretKey::generate().public();
+    let used_for_db = SecretKey::generate().public();
+
+    store
+        .add_enrollment("web", &used_enrollment, now() + 600, Some("used"))
+        .unwrap();
+    store
+        .consume_enrollment("web", &used_enrollment, &device_web)
+        .unwrap();
+    store
+        .add_enrollment("db", &used_for_db, now() + 600, None)
+        .unwrap();
+    store
+        .consume_enrollment("db", &used_for_db, &device_db)
+        .unwrap();
+    store
+        .add_enrollment("web", &unused_web, now() + 600, None)
+        .unwrap();
+    store
+        .add_enrollment("db", &unused_db, now() + 600, None)
+        .unwrap();
+
+    let old_secret = SecretKey::from_bytes(&rand::random());
+    let new_secret = SecretKey::from_bytes(&rand::random());
+    let old_server = old_secret.public();
+    let new_server = new_secret.public();
+    let grace_until = now() + 3600;
+    let version_before = watcher.data_version().unwrap();
+    let before = now();
+
+    let summary = store
+        .record_key_rotation(&old_server, &new_server, Some(grace_until), false)
+        .unwrap();
+    assert_eq!(summary.cancelled_enrollments, 2);
+    assert_eq!(summary.revoked_devices, 0);
+    assert_eq!(summary.grace_until, Some(grace_until));
+    assert!((before..=now()).contains(&summary.rotated_at));
+    assert_ne!(watcher.data_version().unwrap(), version_before);
+
+    assert_eq!(
+        store.key_rotation().unwrap(),
+        Some(KeyRotation {
+            old_server: Some(old_server),
+            new_server,
+            rotated_at: summary.rotated_at,
+            grace_until: Some(grace_until),
+        })
+    );
+    // Devices are preserved when revoke_devices is false.
+    let allowed = store.allowed_keys().unwrap();
+    assert!(allowed.enrollments.is_empty());
+    assert_eq!(allowed.devices.len(), 2);
+
+    // Used enrollment rows stay in the enrollments table untouched.
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let remaining_used: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM enrollments WHERE used_at IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let remaining_unused: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM enrollments WHERE used_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!((remaining_used, remaining_unused), (2, 0));
+
+    let latest = &store.audit(1).unwrap()[0];
+    assert_eq!(latest.event, "key_rotated");
+    assert_eq!(latest.tunnel, None);
+    let expected_grace = (grace_until - summary.rotated_at).max(0);
+    let expected_detail = format!("old={old_server} new={new_server} grace={expected_grace}s");
+    assert_eq!(latest.detail.as_deref(), Some(expected_detail.as_str()));
+
+    // Store files contain public keys, never server secret bytes.
+    let mut bytes = Vec::new();
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        bytes.extend(std::fs::read(entry.unwrap().path()).unwrap());
+    }
+    let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    assert!(contains(old_server.as_bytes()));
+    assert!(contains(new_server.as_bytes()));
+    assert!(!contains(&old_secret.to_bytes()));
+    assert!(!contains(&new_secret.to_bytes()));
+
+    // Rotate again with revoke_devices = true across both tunnels.
+    let third_server = SecretKey::from_bytes(&[30; 32]).public();
+    let summary = store
+        .record_key_rotation(&new_server, &third_server, Some(grace_until), true)
+        .unwrap();
+    assert_eq!(summary.cancelled_enrollments, 0);
+    assert_eq!(summary.revoked_devices, 2);
+    assert!(store.allowed_keys().unwrap().devices.is_empty());
+
+    let latest = &store.audit(1).unwrap()[0];
+    assert_eq!(latest.event, "key_rotated");
+    assert_eq!(latest.tunnel, None);
+    let expected_grace = (grace_until - summary.rotated_at).max(0);
+    let expected_detail =
+        format!("old={new_server} new={third_server} grace={expected_grace}s revoked=2");
+    assert_eq!(latest.detail.as_deref(), Some(expected_detail.as_str()));
+}
+
+#[test]
+fn record_key_rotation_without_grace_clears_old_server() {
+    let (_dir, path) = temp_db();
+    let mut store = Store::open(&path).unwrap();
+    let old_server = SecretKey::generate().public();
+    let new_server = SecretKey::generate().public();
+
+    let summary = store
+        .record_key_rotation(&old_server, &new_server, None, false)
+        .unwrap();
+    assert_eq!(summary.grace_until, None);
+    assert_eq!(
+        store.key_rotation().unwrap(),
+        Some(KeyRotation {
+            old_server: None,
+            new_server,
+            rotated_at: summary.rotated_at,
+            grace_until: None,
+        })
+    );
+    let latest = &store.audit(1).unwrap()[0];
+    assert_eq!(latest.event, "key_rotated");
+    assert_eq!(latest.tunnel, None);
+    let expected_detail = format!("old={old_server} new={new_server} grace=none");
+    assert_eq!(latest.detail.as_deref(), Some(expected_detail.as_str()));
+}
+
+#[test]
+fn end_key_rotation_grace_clears_old_key_once_and_audits() {
+    let (_dir, path) = temp_db();
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.end_key_rotation_grace().unwrap(), None);
+    assert!(store.audit(10).unwrap().is_empty());
+
+    let old_server = SecretKey::generate().public();
+    let new_server = SecretKey::generate().public();
+    let grace_until = now() + 3600;
+    let summary = store
+        .record_key_rotation(&old_server, &new_server, Some(grace_until), false)
+        .unwrap();
+
+    assert_eq!(store.end_key_rotation_grace().unwrap(), Some(old_server));
+    assert_eq!(
+        store.key_rotation().unwrap(),
+        Some(KeyRotation {
+            old_server: None,
+            new_server,
+            rotated_at: summary.rotated_at,
+            grace_until: None,
+        })
+    );
+
+    let audit = store.audit(10).unwrap();
+    assert_eq!(audit.len(), 2);
+    assert_eq!(audit[0].event, "grace_ended");
+    assert_eq!(audit[0].tunnel, None);
+    let expected_detail = format!("old={old_server}");
+    assert_eq!(audit[0].detail.as_deref(), Some(expected_detail.as_str()));
+
+    // Calling again is a no-op and does not add a second audit entry.
+    assert_eq!(store.end_key_rotation_grace().unwrap(), None);
+    assert_eq!(store.audit(10).unwrap().len(), 2);
 }

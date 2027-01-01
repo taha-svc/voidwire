@@ -4,7 +4,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use iroh::endpoint::{ApplicationClose, ConnectingError, Connection, ConnectionError, VarInt};
+use iroh::endpoint::{
+    ApplicationClose, ConnectingError, Connection, ConnectionError, EndpointHooks, VarInt,
+};
 use iroh::{
     Endpoint, EndpointAddr, RelayMap, RelayUrl, SecretKey, TransportAddr,
     test_utils::run_relay_server, tls::CaTlsConfig,
@@ -63,7 +65,7 @@ struct Server {
 }
 
 impl Server {
-    async fn start(admission: Admission) -> Self {
+    async fn start(admission: impl EndpointHooks + 'static) -> Self {
         let (relays, relay_url, relay) = run_relay_server().await.unwrap();
         let options = EndpointOptions {
             alpns: vec![ALPN.to_vec()],
@@ -230,6 +232,35 @@ async fn revoke_and_new_link_from_another_process_are_seen_within_2_s() {
     })
     .await;
     assert!(seen.is_ok(), "revoke or new link not seen within 2 s");
+}
+
+#[tokio::test]
+async fn devices_only_accepts_pinned_device_and_rejects_enrollment_and_revoked_device() {
+    let (_dir, path) = store_with_web();
+    let mut store = Store::open(&path).unwrap();
+    let device = pin_device(&mut store);
+    let enrollment = add_enrollment(&mut store, now() + 600);
+    let admission = Admission::open(&path).unwrap();
+    assert!(matches!(
+        admission.admitted(&enrollment.public()),
+        Some(Admitted::Enrollment { .. })
+    ));
+    let server = Server::start(admission.devices_only()).await;
+
+    let device_pub = device.public();
+    let (_client, conn, accepted) = server.dial(device.clone()).await;
+    assert_eq!(accepted.unwrap().remote_id(), device_pub);
+    assert_eq!(conn.close_reason(), None);
+
+    let (_client, conn, accepted) = server.dial(enrollment).await;
+    assert_auth_failed(&conn).await;
+    assert!(accepted.is_err(), "{accepted:?}");
+
+    store.revoke("web", &device_id(&device.public())).unwrap();
+    admission.refresh().unwrap();
+    let (_client, conn, accepted) = server.dial(device).await;
+    assert_auth_failed(&conn).await;
+    assert!(accepted.is_err(), "{accepted:?}");
 }
 
 #[tokio::test]

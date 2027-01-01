@@ -120,8 +120,7 @@ sequenceDiagram
   come sooner.
 
 Connection close codes: `0` done, `1` auth failed, `2` revoked, `3` protocol
-error, `4` server shutting down. Code `5`, moved, is reserved for key
-rotation, which voidwire 0.2 doesn't have yet.
+error, `4` server shutting down, `5` moved (used by `voidwire rotate-key`).
 
 ## Data streams
 
@@ -214,6 +213,17 @@ too, since they share the bucket.
 server closes that device's connections with code 2. From then on the hook
 rejects its key.
 
+## Key rotation
+
+`voidwire rotate-key` replaces `server.key` and cancels unused pairing links.
+A running `serve` picks up the change within a couple of seconds without a
+restart. During the grace period (default `7d`), the old key stays in
+`server.key.old` and serves a relay-only endpoint that accepts pinned devices
+only, sends `moved` with the new server id and relays, and closes with code
+`5` so clients migrate automatically. Pass `--grace 0 --revoke-devices` if
+`server.key` itself was compromised, or `--end-grace` to stop the grace
+endpoint early. See [Server key rotation](key-rotation.md).
+
 ## What's stored where
 
 The server home (`--home`, `$VOIDWIRE_HOME` or `~/.voidwire`) is created with
@@ -222,6 +232,8 @@ mode 0700.
 | File | Contents |
 | --- | --- |
 | `server.key` | The server's 32-byte secret key, mode 0600. Created once: written to a temporary file and hard-linked into place, so two processes racing end with one key |
+| `server.key.old` | The previous 32-byte secret key, mode 0600. Kept only during an active grace period after `rotate-key` |
+| `key.lock` | Advisory lock serializing `rotate-key` and expired-key cleanup against `link`, mode 0600 |
 | `server.lock` | Held by the running `serve`, so one runs per home. The OS releases it if the process dies |
 | `store.sqlite` | Tunnels and targets, caps, pinned device keys with labels, enrollment public keys with expiry, and the audit log. SQLite in WAL mode, so the CLI and a running server can write at once |
 | `relays` | The relays `serve` saved, one URL per line |

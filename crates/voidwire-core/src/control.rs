@@ -91,9 +91,9 @@ pub enum ControlMessage {
     Moved {
         /// The new server endpoint id, as 64 lowercase hex.
         server: EndpointId,
-        /// The new server's relays. why: raw JSON until link.rs (T2) owns the
-        /// relay entry type.
-        relays: Vec<serde_json::Value>,
+        /// The new server's relays.
+        #[serde(with = "crate::link::wire_relays")]
+        relays: Vec<crate::link::RelayEntry>,
     },
 }
 
@@ -269,17 +269,39 @@ mod tests {
     async fn moved_round_trips_with_both_relay_shapes() {
         let server = SecretKey::from_bytes(&[9; 32]).public();
         let relays = vec![
-            json!("https://relay.example.com"),
-            json!({"url": "https://relay2.example.com", "quic": 7843}),
+            crate::link::RelayEntry {
+                url: "https://relay.example.com".parse().unwrap(),
+                quic_port: 7842,
+            },
+            crate::link::RelayEntry {
+                url: "https://relay2.example.com".parse().unwrap(),
+                quic_port: 7843,
+            },
         ];
         round_trip(
-            ControlMessage::Moved {
-                server,
-                relays: relays.clone(),
-            },
-            json!({"type": "moved", "server": server.to_string(), "relays": relays}),
+            ControlMessage::Moved { server, relays },
+            json!({
+                "type": "moved",
+                "server": server.to_string(),
+                "relays": [
+                    "https://relay.example.com/",
+                    {"url": "https://relay2.example.com/", "quic": 7843},
+                ],
+            }),
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn moved_rejects_empty_and_public_http_relays() {
+        let server = SecretKey::from_bytes(&[9; 32]).public().to_string();
+        for relays in [json!([]), json!(["http://relay.example.com/"])] {
+            let msg = json!({"type": "moved", "server": server, "relays": relays});
+            let frame = raw_frame(msg.to_string().as_bytes());
+            let err = read_frame(&mut &frame[..]).await.unwrap_err();
+            assert!(matches!(err, ControlError::Json(_)), "{relays}: {err:?}");
+            assert_eq!(err.close_code(), VarInt::from_u32(3));
+        }
     }
 
     /// A frame around `json`, bypassing [`write_frame`]'s checks.

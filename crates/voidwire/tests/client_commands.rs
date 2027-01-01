@@ -11,7 +11,7 @@ use predicates::str::contains;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, ChildStdout};
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, sleep, timeout};
 use voidwire_core::link::Link;
 
 /// `voidwire --client-home <client_home>`, with the home variables cleared.
@@ -331,5 +331,114 @@ async fn connect_and_probe_read_the_link_from_stdin_given_a_dash() {
     assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
     terminate(&mut connect).await;
     assert_eq!(stdout(client.path(), &["whoami"]).lines().count(), 1);
+    terminate(&mut s.child).await;
+}
+
+// why: multi_thread, so the in-process relay keeps running while the test
+// thread waits on CLI commands.
+#[tokio::test(flavor = "multi_thread")]
+async fn probe_migrates_pairing_and_sibling_tunnel_after_rotation() {
+    let app = http_app().await;
+    let mut s = Serving::start(app).await;
+    let app_str = app.to_string();
+    let db_out = Command::cargo_bin("voidwire")
+        .unwrap()
+        .arg("--home")
+        .arg(s.home.path())
+        .args(["serve", "--port", &app_str, "--name", "db", "--link"])
+        .assert()
+        .success();
+    let db_out = String::from_utf8(db_out.get_output().stdout.clone()).unwrap();
+    let db_link = db_out
+        .lines()
+        .find(|l| l.starts_with("voidwire://"))
+        .unwrap_or_else(|| panic!("no link in {db_out}"))
+        .to_owned();
+    let web_link = s.link("laptop");
+    let old_server = Link::parse(&web_link).unwrap().server;
+
+    let client = tempfile::tempdir().unwrap();
+    voidwire(client.path())
+        .args(["probe", &web_link])
+        .assert()
+        .success();
+    voidwire(client.path())
+        .args(["probe", &db_link])
+        .assert()
+        .success();
+    let before = stdout(client.path(), &["whoami"]);
+    assert_eq!(before.lines().count(), 2, "{before}");
+    assert!(
+        before
+            .lines()
+            .all(|l| l.contains(&format!("server {old_server}"))),
+        "{before}"
+    );
+
+    Command::cargo_bin("voidwire")
+        .unwrap()
+        .arg("--home")
+        .arg(s.home.path())
+        .arg("rotate-key")
+        .assert()
+        .success();
+    let new_server = Link::parse(&s.link("post-rotate")).unwrap().server;
+    assert_ne!(new_server, old_server);
+
+    // why: serve polls for key rotation every 500 ms and rebinds the old
+    // endpoint as relay-only for grace, so retry until `probe web` sees `moved`
+    // and connects to the new server key.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let expected = format!("ready: tunnel web (server {})", new_server.fmt_short());
+    let (probe_out, probe_err) = loop {
+        let out = voidwire(client.path())
+            .args(["probe", "web"])
+            .output()
+            .unwrap();
+        let stdout_s = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr_s = String::from_utf8_lossy(&out.stderr).into_owned();
+        if out.status.success() && stdout_s.starts_with(&expected) {
+            break (stdout_s, stderr_s);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "probe web did not migrate to {new_server}: status={} stdout={stdout_s:?} stderr={stderr_s:?}",
+            out.status
+        );
+        sleep(Duration::from_millis(200)).await;
+    };
+    assert!(probe_out.starts_with(&expected), "{probe_out}");
+    assert!(probe_err.contains("server key rotated:"), "{probe_err}");
+
+    let after = stdout(client.path(), &["whoami"]);
+    let lines: Vec<&str> = after.lines().collect();
+    assert_eq!(lines.len(), 2, "{after}");
+    assert!(
+        lines.iter().any(|l| l.contains("  tunnel web  ")),
+        "{after}"
+    );
+    assert!(lines.iter().any(|l| l.contains("  tunnel db  ")), "{after}");
+    assert!(
+        lines
+            .iter()
+            .all(|l| l.contains(&format!("server {new_server}"))),
+        "{after}"
+    );
+
+    Command::cargo_bin("voidwire")
+        .unwrap()
+        .arg("--home")
+        .arg(s.home.path())
+        .args(["rotate-key", "--end-grace"])
+        .assert()
+        .success();
+    let db_probe = stdout(client.path(), &["probe", "db"]);
+    assert!(
+        db_probe.starts_with(&format!(
+            "ready: tunnel db (server {})",
+            new_server.fmt_short()
+        )),
+        "{db_probe}"
+    );
     terminate(&mut s.child).await;
 }

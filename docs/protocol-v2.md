@@ -1,6 +1,6 @@
 # Protocol v2
 
-Status: implemented in voidwire 0.2.0, except key rotation (see below). The
+Status: implemented; key rotation is in [key-rotation.md](key-rotation.md). The
 numbers come from the iroh spike in
 [`spikes/iroh-tcp/RESULTS.md`](../spikes/iroh-tcp/RESULTS.md) and from the
 NAT lab in [`lab/`](../lab/lab.sh). For how to use it, see
@@ -255,18 +255,23 @@ sequenceDiagram
 
 ## Key rotation
 
-Not in 0.2.0 (open question 7). 0.1's `rotate-route` minted a new route and
-invalidated every link. In v2 the route is the server key, so a future
-`voidwire rotate-key` would replace it. The proposal:
+Implemented by `voidwire rotate-key` (see [key-rotation.md](key-rotation.md)).
+It replaces `server.key` (serialized with `link` via `key.lock`), cancels
+unused pairing links, and records the rotation in schema v2's `key_rotation`
+table and `audit` log.
 
-1. Write the new key and keep the old one as `server.key.old` for a grace
-   period (default 7 days). Device pins stay. Unused codes are cancelled,
-   because their links name the old id.
-2. During the grace period, `serve` runs a second endpoint with the old key.
-   It accepts pinned devices only, sends `moved` with the new id and relays,
-   and closes with code `5`. The client updates its pairing and reconnects.
-3. After the grace period the old endpoint stops. Devices that never
-   connected in that window need a new link.
+- By default (`--grace 7d`), the old key stays in `server.key.old` while
+  `serve` runs a second, relay-only grace endpoint guarded by
+  `DevicesOnlyAdmission`. Pinned devices sending `hello` for their tunnel get
+  `moved` with the new server id and relays, followed by close code `5`.
+- A running `serve` picks up rotations via `data_version`, brings the new
+  primary online first, closes old connections with `CLOSE_MOVED`, and swaps in
+  the grace endpoint. Clients follow `moved`, persist `pairings.json` (and
+  sibling tunnels on the same old server) only after `ready`, and idle
+  `connect` sessions reconnect proactively on `CLOSE_MOVED`.
+- `--grace 0`/`off`/`none` cuts over immediately without a grace endpoint;
+  `--revoke-devices` (requiring immediate cutover) unpins every device across
+  all tunnels; `--end-grace` stops an active grace period early.
 
 ## Paths and privacy
 
@@ -493,5 +498,5 @@ Done in 0.2.0, apart from item 6 and key rotation.
    one.
 6. **n0's relays.** Decide whether to allow them as an explicit test option,
    like `--relay paseo` in 0.1, or leave them out.
-7. **Key rotation.** Confirm the grace-period design, or keep it simple:
-   rotation invalidates every link, as `rotate-route` did.
+7. **Key rotation.** Resolved — implemented with the relay-only grace-period
+   design in [`key-rotation.md`](key-rotation.md).

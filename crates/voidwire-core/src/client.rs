@@ -94,24 +94,26 @@ pub struct PairingConnection {
 /// Enrolls with `link` and saves the pairing in `home`, then connects with it.
 /// A pairing `home` already has for the link's server and tunnel is tried
 /// first on the link's relays, leaving the link unused, and keeps those relays
-/// once it gets `ready`; only if the server refuses it does `link` enroll a
-/// new pairing in its place.
+/// (or a server rotation `moved` target) once it gets `ready`; only if the
+/// server refuses it does `link` enroll a new pairing in its place.
 pub async fn enroll(
     home: &Path,
     link: &Link,
     options: &ClientOptions,
 ) -> Result<PairingConnection, ClientError> {
     if let Some(saved) = pairings::find(home, &link.server, &link.tunnel)? {
-        // why: the link's relays are saved only after the server answered
-        // through them, so an old link with a swapped relay can't redirect a
-        // working pairing.
-        let pairing = Pairing {
+        // why: the link's relays (or a redirect target reached through them)
+        // are saved only after the server answered with `ready`, so an old link
+        // with a swapped relay can't redirect a working pairing.
+        let candidate = Pairing {
             relays: link.relays.clone(),
             ..saved.clone()
         };
-        match connect(&pairing, options).await {
-            Ok(ready) if saved.relays != link.relays => {
-                if let Err(e) = pairings::save(home, &pairing) {
+        match connect(&candidate, options).await {
+            Ok(ready)
+                if ready.pairing.server != saved.server || ready.pairing.relays != saved.relays =>
+            {
+                if let Err(e) = persist_pairing(home, &saved, &ready.pairing) {
                     ready.endpoint.close().await;
                     return Err(e.into());
                 }
@@ -159,11 +161,66 @@ pub async fn enroll(
     connect(&pairing, options).await
 }
 
-/// Connects with `pairing` and opens its tunnel: `hello`, then `ready`.
+/// Result of a single `hello` attempt.
+enum ConnectOutcome {
+    Ready(Box<PairingConnection>),
+    Moved {
+        server: EndpointId,
+        relays: Vec<RelayEntry>,
+    },
+}
+
+/// Connects with `pairing` and opens its tunnel: `hello`, then `ready`,
+/// following at most one `moved` redirect.
 pub async fn connect(
     pairing: &Pairing,
     options: &ClientOptions,
 ) -> Result<PairingConnection, ClientError> {
+    match connect_once(pairing, options).await? {
+        ConnectOutcome::Ready(ready) => Ok(*ready),
+        ConnectOutcome::Moved { server, relays } => {
+            if server == pairing.server || relays.is_empty() {
+                return Err(ClientError::Unexpected(
+                    ControlMessage::Moved { server, relays }.into(),
+                ));
+            }
+            let moved = Pairing {
+                server,
+                relays,
+                ..pairing.clone()
+            };
+            match connect_once(&moved, options).await? {
+                ConnectOutcome::Ready(ready) => Ok(*ready),
+                // why: strict 1-hop limit so a misbehaving server cannot chain
+                // redirects.
+                ConnectOutcome::Moved { server, relays } => Err(ClientError::Unexpected(
+                    ControlMessage::Moved { server, relays }.into(),
+                )),
+            }
+        }
+    }
+}
+
+/// Connects with `pairing` as [`connect`] does, and persists any server
+/// migration or relay update in `home` once `ready` arrives.
+pub async fn connect_in(
+    home: &Path,
+    pairing: &Pairing,
+    options: &ClientOptions,
+) -> Result<PairingConnection, ClientError> {
+    let ready = connect(pairing, options).await?;
+    if let Err(e) = persist_pairing(home, pairing, &ready.pairing) {
+        ready.endpoint.close().await;
+        return Err(e.into());
+    }
+    Ok(ready)
+}
+
+/// Single-hop `hello` exchange with `pairing.server`.
+async fn connect_once(
+    pairing: &Pairing,
+    options: &ClientOptions,
+) -> Result<ConnectOutcome, ClientError> {
     let endpoint = bind(pairing.secret_key.clone(), &pairing.relays, options).await?;
     let hello = ControlMessage::Hello {
         v: PROTOCOL_VERSION,
@@ -179,20 +236,38 @@ pub async fn connect(
                 ..
             },
         )) => {
-            return Ok(PairingConnection {
+            return Ok(ConnectOutcome::Ready(Box::new(PairingConnection {
                 pairing: pairing.clone(),
                 endpoint,
                 conn,
                 control,
                 bandwidth,
                 max_streams,
-            });
+            })));
+        }
+        Ok((conn, _control, ControlMessage::Moved { server, relays })) => {
+            // why: close before returning so two endpoints never hold the same
+            // pairing key on the relay at once when following the redirect.
+            conn.close(CLOSE_DONE, b"");
+            endpoint.close().await;
+            return Ok(ConnectOutcome::Moved { server, relays });
         }
         Ok((_, _, reply)) => ClientError::Unexpected(reply.into()),
         Err(e) => e,
     };
     endpoint.close().await;
     Err(error)
+}
+
+/// Persists `updated` in `home` when its server or relays differ from `old`.
+fn persist_pairing(home: &Path, old: &Pairing, updated: &Pairing) -> Result<(), PairingsError> {
+    if updated.server != old.server {
+        pairings::migrate(home, &old.server, updated)
+    } else if updated.relays != old.relays {
+        pairings::save(home, updated)
+    } else {
+        Ok(())
+    }
 }
 
 /// A client endpoint for `secret_key` on `relays`.

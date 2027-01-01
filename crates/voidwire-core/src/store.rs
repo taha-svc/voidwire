@@ -5,14 +5,24 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use iroh::PublicKey;
+use iroh::{EndpointId, PublicKey};
 
 use crate::enroll::device_id;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
 /// Recorded in `PRAGMA user_version` so later versions can migrate.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+
+const MIGRATION_V2: &str = "
+CREATE TABLE key_rotation (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    old_public_key BLOB,
+    new_public_key BLOB NOT NULL,
+    rotated_at INTEGER NOT NULL,
+    grace_until INTEGER
+);
+";
 
 const SCHEMA: &str = "
 CREATE TABLE tunnels (
@@ -40,6 +50,13 @@ CREATE TABLE audit (
     event TEXT NOT NULL,
     tunnel TEXT,
     detail TEXT
+);
+CREATE TABLE key_rotation (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    old_public_key BLOB,
+    new_public_key BLOB NOT NULL,
+    rotated_at INTEGER NOT NULL,
+    grace_until INTEGER
 );
 ";
 
@@ -89,16 +106,44 @@ pub struct AllowedKeys {
     pub enrollments: HashMap<PublicKey, Enrollment>,
 }
 
+/// The most recent server key rotation recorded in `store.sqlite`.
+/// Only public keys are ever stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyRotation {
+    /// Previous server endpoint id, kept only while a grace window is active.
+    pub old_server: Option<EndpointId>,
+    /// Current server endpoint id after rotation.
+    pub new_server: EndpointId,
+    /// Unix seconds when the rotation was recorded.
+    pub rotated_at: i64,
+    /// Unix seconds when the grace window ends, or `None` without grace.
+    pub grace_until: Option<i64>,
+}
+
+/// Counts and timestamps returned when recording a server key rotation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RotationSummary {
+    /// Number of unused enrollment keys cancelled by the rotation.
+    pub cancelled_enrollments: usize,
+    /// Number of pinned devices revoked (`0` when `revoke_devices` is `false`).
+    pub revoked_devices: usize,
+    /// Unix seconds when the rotation was recorded.
+    pub rotated_at: i64,
+    /// Unix seconds when the grace window ends, or `None` without grace.
+    pub grace_until: Option<i64>,
+}
+
 /// One audit log row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEntry {
     /// Unix seconds.
     pub at: i64,
-    /// `enrollment_added`, `device_enrolled` or `device_revoked`.
+    /// `tunnel_added`, `tunnel_updated`, `tunnel_removed`, `enrollment_added`,
+    /// `device_enrolled`, `device_revoked`, `key_rotated` or `grace_ended`.
     pub event: String,
-    /// The tunnel the event concerns.
+    /// The tunnel the event concerns, or `None` for server-wide events.
     pub tunnel: Option<String>,
-    /// The enrollment's label, or the device id.
+    /// Event details such as target/cap, enrollment label, device id, or rotation keys.
     pub detail: Option<String>,
 }
 
@@ -108,6 +153,9 @@ pub enum StoreError {
     /// SQLite failed.
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
+    /// The store's `PRAGMA user_version` is newer than this binary understands.
+    #[error("store schema version {0} is newer than this voidwire supports")]
+    UnsupportedSchema(i64),
     /// A tunnel with that name already exists.
     #[error("tunnel already exists")]
     TunnelExists,
@@ -142,9 +190,17 @@ impl Store {
         // instead of failing with SQLITE_BUSY on a stale read.
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
         let tx = conn.transaction()?;
-        if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 0 {
-            tx.execute_batch(SCHEMA)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        match tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
+            0 => {
+                tx.execute_batch(SCHEMA)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
+            1 => {
+                tx.execute_batch(MIGRATION_V2)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
+            2 => {}
+            v => return Err(StoreError::UnsupportedSchema(v)),
         }
         tx.commit()?;
         Ok(Self { conn })
@@ -171,7 +227,7 @@ impl Store {
         append_audit(
             &tx,
             "tunnel_added",
-            &tunnel.name,
+            Some(&tunnel.name),
             Some(&tunnel_detail(tunnel)),
         )?;
         tx.commit()?;
@@ -196,7 +252,7 @@ impl Store {
         append_audit(
             &tx,
             "tunnel_updated",
-            &tunnel.name,
+            Some(&tunnel.name),
             Some(&tunnel_detail(tunnel)),
         )?;
         tx.commit()?;
@@ -209,7 +265,7 @@ impl Store {
         if tx.execute("DELETE FROM tunnels WHERE name = ?1", [name])? == 0 {
             return Err(StoreError::NoSuchTunnel);
         }
-        append_audit(&tx, "tunnel_removed", name, None)?;
+        append_audit(&tx, "tunnel_removed", Some(name), None)?;
         tx.commit()?;
         Ok(())
     }
@@ -232,7 +288,7 @@ impl Store {
         if added == 0 {
             return Err(StoreError::NoSuchTunnel);
         }
-        append_audit(&tx, "enrollment_added", tunnel, label)?;
+        append_audit(&tx, "enrollment_added", Some(tunnel), label)?;
         tx.commit()?;
         Ok(())
     }
@@ -264,7 +320,12 @@ impl Store {
             "INSERT INTO devices (public_key, tunnel, label, enrolled_at) VALUES (?1, ?2, ?3, ?4)",
             params![device_key.as_bytes(), tunnel, label, now],
         )?;
-        append_audit(&tx, "device_enrolled", tunnel, Some(&device_id(device_key)))?;
+        append_audit(
+            &tx,
+            "device_enrolled",
+            Some(tunnel),
+            Some(&device_id(device_key)),
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -284,7 +345,7 @@ impl Store {
         if removed == 0 {
             return Err(StoreError::NoSuchDevice);
         }
-        append_audit(&tx, "device_revoked", tunnel, Some(device_id))?;
+        append_audit(&tx, "device_revoked", Some(tunnel), Some(device_id))?;
         tx.commit()?;
         Ok(())
     }
@@ -358,6 +419,114 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Records a server key rotation in one transaction: cancels all unused
+    /// enrollments, optionally revokes all pinned devices, stores the new
+    /// rotation state (public keys only; `old_server` is kept only when
+    /// `grace_until` is `Some`), and appends a `key_rotated` audit entry.
+    pub fn record_key_rotation(
+        &mut self,
+        old_server: &EndpointId,
+        new_server: &EndpointId,
+        grace_until: Option<i64>,
+        revoke_devices: bool,
+    ) -> Result<RotationSummary, StoreError> {
+        let tx = self.conn.transaction()?;
+        let cancelled_enrollments =
+            tx.execute("DELETE FROM enrollments WHERE used_at IS NULL", [])?;
+        let revoked_devices = if revoke_devices {
+            tx.execute("DELETE FROM devices", [])?
+        } else {
+            0
+        };
+        let rotated_at = now();
+        // why: store the old public key only when a grace window is active so
+        // there is no stale old key left around after a hard cutover.
+        let old_blob = grace_until.map(|_| old_server.as_bytes().as_slice());
+        tx.execute(
+            "INSERT OR REPLACE INTO key_rotation (id, old_public_key, new_public_key, rotated_at, grace_until)
+             VALUES (1, ?1, ?2, ?3, ?4)",
+            params![old_blob, new_server.as_bytes(), rotated_at, grace_until],
+        )?;
+        let grace_str = grace_until.map_or_else(
+            || "none".to_string(),
+            |u| format!("{}s", u.saturating_sub(rotated_at).max(0)),
+        );
+        let revoked_suffix = if revoke_devices {
+            format!(" revoked={revoked_devices}")
+        } else {
+            String::new()
+        };
+        let detail = format!("old={old_server} new={new_server} grace={grace_str}{revoked_suffix}");
+        append_audit(&tx, "key_rotated", None, Some(&detail))?;
+        tx.commit()?;
+        Ok(RotationSummary {
+            cancelled_enrollments,
+            revoked_devices,
+            rotated_at,
+            grace_until,
+        })
+    }
+
+    /// Ends an active key rotation grace window by clearing the stored old
+    /// public key and deadline, and appends a `grace_ended` audit entry.
+    /// Returns the cleared old endpoint id, or `Ok(None)` if no grace window
+    /// is active (leaving the audit log unchanged).
+    pub fn end_key_rotation_grace(&mut self) -> Result<Option<EndpointId>, StoreError> {
+        let tx = self.conn.transaction()?;
+        let old_id = tx
+            .query_row(
+                "SELECT old_public_key FROM key_rotation
+                 WHERE id = 1 AND old_public_key IS NOT NULL AND grace_until IS NOT NULL",
+                [],
+                |r| public_key(r, 0),
+            )
+            .optional()?;
+        let Some(old_id) = old_id else {
+            return Ok(None);
+        };
+        tx.execute(
+            "UPDATE key_rotation SET old_public_key = NULL, grace_until = NULL WHERE id = 1",
+            [],
+        )?;
+        append_audit(&tx, "grace_ended", None, Some(&format!("old={old_id}")))?;
+        tx.commit()?;
+        Ok(Some(old_id))
+    }
+
+    /// Reads the current server key rotation state, if any. Only public keys
+    /// are stored in `store.sqlite`.
+    pub fn key_rotation(&self) -> Result<Option<KeyRotation>, StoreError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT old_public_key, new_public_key, rotated_at, grace_until
+                 FROM key_rotation WHERE id = 1",
+                [],
+                |r| {
+                    let old_server = r
+                        .get::<_, Option<[u8; 32]>>(0)?
+                        .map(|bytes| {
+                            PublicKey::from_bytes(&bytes).map_err(|e| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    0,
+                                    Type::Blob,
+                                    Box::new(e),
+                                )
+                            })
+                        })
+                        .transpose()?;
+                    Ok(KeyRotation {
+                        old_server,
+                        new_server: public_key(r, 1)?,
+                        rotated_at: r.get(2)?,
+                        grace_until: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
     /// Lists every tunnel, by name.
     pub fn tunnels(&self) -> Result<Vec<Tunnel>, StoreError> {
         let mut stmt = self.conn.prepare(
@@ -389,7 +558,7 @@ fn tunnel_detail(tunnel: &Tunnel) -> String {
 fn append_audit(
     conn: &Connection,
     event: &str,
-    tunnel: &str,
+    tunnel: Option<&str>,
     detail: Option<&str>,
 ) -> rusqlite::Result<()> {
     conn.execute(

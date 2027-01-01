@@ -37,6 +37,13 @@ pub struct Admission {
     inner: Arc<Inner>,
 }
 
+/// Admission hook that only accepts pinned device keys, never enrollment keys.
+/// Shares its copy of the allowed keys with the [`Admission`] it came from.
+#[derive(Clone)]
+pub struct DevicesOnlyAdmission {
+    inner: Arc<Inner>,
+}
+
 struct Inner {
     // why: every reload reads through this one handle under its lock, so an
     // older read can't overwrite a newer one.
@@ -69,6 +76,14 @@ impl Admission {
         let keys = store.allowed_keys()?;
         *self.inner.keys.write().unwrap() = keys;
         Ok(())
+    }
+
+    /// Returns an admission hook that shares this instance's allowed keys but
+    /// only admits pinned devices, never enrollment keys.
+    pub fn devices_only(&self) -> DevicesOnlyAdmission {
+        DevicesOnlyAdmission {
+            inner: self.inner.clone(),
+        }
     }
 
     /// What `key` may do right now, or `None` if it isn't allowed in.
@@ -128,6 +143,13 @@ impl fmt::Debug for Admission {
     }
 }
 
+impl fmt::Debug for DevicesOnlyAdmission {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DevicesOnlyAdmission")
+            .finish_non_exhaustive()
+    }
+}
+
 impl EndpointHooks for Admission {
     // why: decided from memory without awaiting; a slower rejection lets a
     // stranger learn the server's addresses ("Who learns what").
@@ -138,6 +160,29 @@ impl EndpointHooks for Admission {
                 error_code: CLOSE_AUTH_FAILED,
                 reason: ERROR_AUTH_FAILED.into(),
             },
+        }
+    }
+}
+
+impl EndpointHooks for DevicesOnlyAdmission {
+    // why: decided from memory without awaiting, like Admission; rotated-out
+    // listeners only redirect already-pinned devices and never accept new
+    // enrollments.
+    async fn after_handshake(&self, conn: &Connection) -> AfterHandshakeOutcome {
+        if self
+            .inner
+            .keys
+            .read()
+            .unwrap()
+            .devices
+            .contains_key(&conn.remote_id())
+        {
+            AfterHandshakeOutcome::Accept
+        } else {
+            AfterHandshakeOutcome::Reject {
+                error_code: CLOSE_AUTH_FAILED,
+                reason: ERROR_AUTH_FAILED.into(),
+            }
         }
     }
 }

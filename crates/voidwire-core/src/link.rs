@@ -62,18 +62,68 @@ pub enum LinkError {
 struct Wire {
     v: u8,
     server: String,
-    relays: Vec<WireRelay>,
+    relays: Vec<wire_relays::WireRelay>,
     tunnel: String,
     code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(untagged)]
-enum WireRelay {
-    Url(String),
-    WithQuic { url: String, quic: u16 },
+/// Wire representation of a non-empty relay list shared by pairing links and
+/// `ControlMessage::Moved`: a plain URL string for the default QUIC port, or
+/// `{"url": ..., "quic": ...}` otherwise.
+pub(crate) mod wire_relays {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+
+    use super::{DEFAULT_QUIC_PORT, RelayEntry, relay_url};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    pub(super) enum WireRelay {
+        Url(String),
+        WithQuic { url: String, quic: u16 },
+    }
+
+    impl WireRelay {
+        pub(super) fn from_entry(relay: &RelayEntry) -> Self {
+            match relay.quic_port {
+                DEFAULT_QUIC_PORT => Self::Url(relay.url.to_string()),
+                quic => Self::WithQuic {
+                    url: relay.url.to_string(),
+                    quic,
+                },
+            }
+        }
+
+        pub(super) fn into_entry(self) -> Result<RelayEntry, String> {
+            let (url, quic_port) = match self {
+                Self::Url(url) => (url, DEFAULT_QUIC_PORT),
+                Self::WithQuic { url, quic } => (url, quic),
+            };
+            Ok(RelayEntry {
+                url: relay_url(&url)?,
+                quic_port,
+            })
+        }
+    }
+
+    pub fn serialize<S: Serializer>(relays: &[RelayEntry], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(relays.iter().map(WireRelay::from_entry))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<RelayEntry>, D::Error> {
+        let relays = Vec::<WireRelay>::deserialize(d)?;
+        if relays.is_empty() {
+            return Err(de::Error::custom(
+                "a relay list must contain at least one relay",
+            ));
+        }
+        relays
+            .into_iter()
+            .map(WireRelay::into_entry)
+            .collect::<Result<_, _>>()
+            .map_err(de::Error::custom)
+    }
 }
 
 impl Link {
@@ -113,16 +163,7 @@ impl Link {
         let relays = wire
             .relays
             .into_iter()
-            .map(|relay| {
-                let (url, quic_port) = match relay {
-                    WireRelay::Url(url) => (url, DEFAULT_QUIC_PORT),
-                    WireRelay::WithQuic { url, quic } => (url, quic),
-                };
-                Ok(RelayEntry {
-                    url: relay_url(&url).map_err(LinkError::Invalid)?,
-                    quic_port,
-                })
-            })
+            .map(|relay| wire_relays::WireRelay::into_entry(relay).map_err(LinkError::Invalid))
             .collect::<Result<_, LinkError>>()?;
         if !is_valid_tunnel_name(&wire.tunnel) {
             return Err(invalid("tunnel name must match [a-z0-9][a-z0-9_-]{0,62}"));
@@ -174,6 +215,17 @@ pub fn relay_map(entries: &[RelayEntry]) -> RelayMap {
     entries
         .iter()
         .map(|e| RelayConfig::new(e.url.clone(), Some(RelayQuicConfig::new(e.quic_port))))
+        .collect()
+}
+
+/// The relay entries for every relay in `map`.
+pub fn relay_entries(map: &RelayMap) -> Vec<RelayEntry> {
+    map.relays::<Vec<_>>()
+        .into_iter()
+        .map(|c| RelayEntry {
+            url: c.url.clone(),
+            quic_port: c.quic.as_ref().map_or(DEFAULT_QUIC_PORT, |q| q.port),
+        })
         .collect()
 }
 
@@ -235,13 +287,7 @@ impl fmt::Display for Link {
         let relays = self
             .relays
             .iter()
-            .map(|relay| match relay.quic_port {
-                DEFAULT_QUIC_PORT => WireRelay::Url(relay.url.to_string()),
-                quic => WireRelay::WithQuic {
-                    url: relay.url.to_string(),
-                    quic,
-                },
-            })
+            .map(wire_relays::WireRelay::from_entry)
             .collect();
         let wire = Wire {
             v: 2,
